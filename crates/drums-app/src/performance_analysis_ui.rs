@@ -3,11 +3,11 @@
 //! Statistics are read from `PracticeSessionStore`; this module formats and
 //! visualizes them without maintaining a second authoritative result model.
 
-use crate::{DrumApp, View};
-use drums_core::{CompletedPracticeSession, DrumComponent, DrumSessionStatistics};
+use crate::report_ui::{distribution, heading, metrics, Metric};
+use crate::reports::SessionReport;
+use drums_core::{DrumComponent, DrumSessionStatistics};
 use eframe::egui;
 
-const BLUE: egui::Color32 = egui::Color32::from_rgb(105, 195, 245);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(72, 214, 137);
 const ORANGE: egui::Color32 = egui::Color32::from_rgb(235, 180, 80);
 const EARLY: egui::Color32 = egui::Color32::from_rgb(244, 196, 70);
@@ -17,232 +17,100 @@ const WRONG_DRUM: egui::Color32 = egui::Color32::from_rgb(244, 82, 118);
 const MISSED: egui::Color32 = egui::Color32::from_rgb(120, 124, 135);
 const EXTRA: egui::Color32 = egui::Color32::from_rgb(165, 105, 220);
 
-/// Renders Performance Analysis for the selected track/session.
-pub fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
-    ui.set_width(ui.available_width());
-    report(app, ui);
-}
-
-fn report(app: &mut DrumApp, ui: &mut egui::Ui) {
-    let Some(track_id) = app.analysis_track_path.clone() else {
-        ui.heading("PERFORMANCE ANALYSIS");
-        ui.label("Select a track from the Track Library first.");
+pub fn show(ui: &mut egui::Ui, sessions: &[SessionReport], selection: &mut Option<String>) {
+    let Some(latest) = sessions.first() else {
         return;
     };
-    let name = app
-        .track_library
-        .iter()
-        .find(|e| e.path == track_id)
-        .map(|e| e.display_name.clone())
-        .unwrap_or_else(|| track_id.clone());
-    let sessions = match app.session_store.load_for_track(&track_id) {
-        Ok(v) => v,
-        Err(e) => {
-            ui.colored_label(RED, format!("Could not load practice history: {e}"));
-            return;
-        }
-    };
-    nav(app, ui, &track_id, &sessions);
-    ui.add_space(6.0);
-    ui.heading("PERFORMANCE ANALYSIS");
-    ui.label(egui::RichText::new(name).strong().size(18.0));
-    if sessions.is_empty() {
-        ui.add_space(14.0);
-        ui.heading("No practice sessions yet.");
-        ui.label("Practice this track to start building your performance history.");
-        return;
-    }
-    let selected = app
-        .analysis_session_id
+    let selected = selection
         .as_ref()
         .and_then(|id| sessions.iter().find(|s| &s.id == id))
-        .unwrap_or(&sessions[0]);
-    ui.weak(format!(
-        "Session: {}  •  {:.0} BPM  •  {}  •  {}",
+        .unwrap_or(latest);
+    let summary = ui.label(format!(
+        "{} UTC  ·  {:.0} BPM  ·  {}  ·  {}",
         date_time(selected.completed_at_unix_ms),
         selected.practice_bpm,
         selected.time_signature,
         duration(selected.duration_seconds)
     ));
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(6.0);
-    primary(ui, selected);
-    ui.add_space(6.0);
-    scorecard(ui, selected);
-    heading(ui, "SESSION RESULTS");
-    hits(ui, selected);
-    heading(ui, "TIMING");
-    timing(ui, selected);
-    heading(ui, "DYNAMICS");
-    dynamics(ui, selected);
-    heading(ui, "DRUM BREAKDOWN");
-    drums(ui, selected);
-    heading(ui, "PERFORMANCE INSIGHTS");
-    insights(ui, selected);
-    heading(ui, "PRACTICE HISTORY");
-    history(ui, app, &sessions, selected);
-}
-
-fn nav(app: &mut DrumApp, ui: &mut egui::Ui, track: &str, sessions: &[CompletedPracticeSession]) {
-    ui.horizontal_wrapped(|ui| {
-        if ui.small_button("Back to Track Library").clicked() {
-            app.view = View::TrackLibrary;
-        }
-        if app.current_library_path.as_deref() == Some(track)
-            && ui.small_button("Back to Practice").clicked()
-        {
-            app.view = View::Practice;
-        }
-        if ui.small_button("Progress").clicked() {
-            app.progress_data = Some(drums_core::TrackProgress::from_sessions(sessions));
-            app.progress_track_path = Some(track.into());
-            app.view = View::Progress;
-        }
-    });
-}
-
-fn primary(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
-    let st = &s.statistics;
+    let st = &selected.statistics;
+    let accent = ui.visuals().hyperlink_color;
     let total = st.correct_count + st.missed_count + st.wrong_drum_count;
-    egui::Frame::group(ui.style())
-        .fill(ui.visuals().faint_bg_color)
-        .inner_margin(9.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.strong("SESSION SCORE");
-                    ui.label(
-                        egui::RichText::new(format!("{:.1}%", st.accuracy))
-                            .strong()
-                            .size(28.0)
-                            .color(score_color(st.accuracy)),
-                    );
-                    ui.label("Accuracy");
-                });
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} / {} correct hits",
-                            st.correct_count, total
-                        ))
-                        .strong()
-                        .size(16.0),
-                    );
-                    ui.weak(format!(
-                        "{:.0} BPM  •  {}  •  {} missed",
-                        s.practice_bpm,
-                        duration(s.duration_seconds),
-                        st.missed_count
-                    ));
-                });
-            });
-        });
+    metrics(
+        ui,
+        &[
+            Metric(
+                "Accuracy",
+                format!("{:.1}%", st.accuracy),
+                format!("{} of {total} correct", st.correct_count),
+                score_color(st.accuracy),
+            ),
+            Metric(
+                "Consistency",
+                pct(st.consistency),
+                "Timing stability".into(),
+                accent,
+            ),
+            Metric(
+                "Timing",
+                ms(st.average_timing_offset_ms),
+                st.average_timing_offset_ms
+                    .map(language)
+                    .unwrap_or("Insufficient data")
+                    .into(),
+                timing_color(st.average_timing_offset_ms),
+            ),
+            Metric(
+                "Dynamics",
+                num(st.average_velocity),
+                "Average MIDI velocity".into(),
+                accent,
+            ),
+        ],
+    );
+    heading(ui, "Session results");
+    metrics(
+        ui,
+        &[
+            ("Correct", st.correct_count, GREEN),
+            ("Early", st.early_count, EARLY),
+            ("Late", st.late_count, LATE),
+            ("Wrong drum", st.wrong_drum_count, WRONG_DRUM),
+            ("Missed", st.missed_count, MISSED),
+            ("Extra", st.extra_count, EXTRA),
+        ]
+        .map(|(label, count, color)| Metric(label, count.to_string(), String::new(), color)),
+    );
+    heading(ui, "Timing");
+    timing(ui, selected);
+    heading(ui, "Dynamics");
+    dynamics(ui, selected);
+    heading(ui, "Drum breakdown");
+    drums(ui, selected);
+    heading(ui, "Performance insights");
+    insights(ui, selected);
+    heading(ui, "Practice history");
+    if let Some(id) = history(ui, sessions, selected) {
+        *selection = Some(id);
+        summary.scroll_to_me(Some(egui::Align::Min));
+    }
 }
 
-fn scorecard(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
-    let st = &s.statistics;
-    ui.horizontal_wrapped(|ui| {
-        metric(
-            ui,
-            "ACCURACY",
-            &format!("{:.1}%", st.accuracy),
-            "Correct note matching",
-            score_color(st.accuracy),
-        );
-        metric(
-            ui,
-            "CONSISTENCY",
-            &pct(st.consistency),
-            "Timing stability",
-            BLUE,
-        );
-        metric(
-            ui,
-            "TIMING",
-            &ms(st.average_timing_offset_ms),
-            st.average_timing_offset_ms
-                .map(language)
-                .unwrap_or("Insufficient data"),
-            timing_color(st.average_timing_offset_ms),
-        );
-        metric(
-            ui,
-            "DYNAMICS",
-            &num(st.average_velocity),
-            "Average MIDI velocity",
-            BLUE,
-        );
-    });
-}
-fn metric(ui: &mut egui::Ui, label: &str, value: &str, note: &str, color: egui::Color32) {
-    egui::Frame::group(ui.style())
-        .inner_margin(7.0)
-        .show(ui, |ui| {
-            ui.set_min_width(155.0);
-            ui.weak(egui::RichText::new(label).size(12.0));
-            ui.label(egui::RichText::new(value).strong().size(18.0).color(color));
-            ui.weak(egui::RichText::new(note).size(12.0));
-        });
-}
-fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(text).strong().size(16.0));
-    ui.add_space(2.0);
-}
-
-fn hits(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
-    let x = &s.statistics;
-    ui.horizontal_wrapped(|ui| {
-        for (l, v, c) in [
-            ("CORRECT", x.correct_count, GREEN),
-            ("EARLY", x.early_count, EARLY),
-            ("LATE", x.late_count, LATE),
-            ("WRONG DRUM", x.wrong_drum_count, WRONG_DRUM),
-            ("MISSED", x.missed_count, MISSED),
-            ("EXTRA", x.extra_count, EXTRA),
-        ] {
-            egui::Frame::group(ui.style())
-                .inner_margin(6.0)
-                .show(ui, |ui| {
-                    ui.set_min_width(96.0);
-                    ui.weak(egui::RichText::new(l).size(12.0));
-                    ui.label(
-                        egui::RichText::new(v.to_string())
-                            .strong()
-                            .size(18.0)
-                            .color(c),
-                    );
-                });
-        }
-    });
-}
-
-fn timing(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
-    let values = s
-        .hits
-        .iter()
-        .filter_map(|h| h.timing_offset_ms)
-        .collect::<Vec<_>>();
+fn timing(ui: &mut egui::Ui, s: &SessionReport) {
     if ui.available_width() < 720.0 {
-        timing_summary(ui, s, values.len());
+        timing_summary(ui, s, s.timing.count);
         ui.add_space(5.0);
-        distribution(ui, "TIMING DISTRIBUTION", &values, true);
+        distribution(ui, "Timing distribution", &s.timing);
     } else {
         ui.columns(2, |c| {
-            timing_summary(&mut c[0], s, values.len());
-            distribution(&mut c[1], "TIMING DISTRIBUTION", &values, true);
+            timing_summary(&mut c[0], s, s.timing.count);
+            distribution(&mut c[1], "Timing distribution", &s.timing);
         });
     }
 }
-fn timing_summary(ui: &mut egui::Ui, s: &CompletedPracticeSession, count: usize) {
+fn timing_summary(ui: &mut egui::Ui, s: &SessionReport, count: usize) {
     let x = &s.statistics;
-    ui.strong("TIMING SUMMARY");
+    ui.strong("Timing summary");
     ui.add_space(4.0);
     if count < 3 {
         ui.weak("Not enough timed hits for a reliable summary.");
@@ -282,125 +150,40 @@ fn row(ui: &mut egui::Ui, l: &str, v: &str) {
     });
 }
 
-fn dynamics(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
-    let values = s
-        .hits
-        .iter()
-        .filter_map(|h| h.velocity)
-        .map(|v| v as f64)
-        .collect::<Vec<_>>();
-    if values.is_empty() {
-        ui.weak("Velocity data unavailable.");
+fn dynamics(ui: &mut egui::Ui, s: &SessionReport) {
+    let st = &s.statistics;
+    if s.velocity.count == 0 {
+        ui.label("Velocity data unavailable.");
         return;
     }
-    ui.horizontal_wrapped(|ui| {
-        metric(
-            ui,
-            "AVERAGE VELOCITY",
-            &num(s.statistics.average_velocity),
-            "MIDI hit-intensity value",
-            BLUE,
-        );
-        metric(
-            ui,
-            "RANGE",
-            &match (s.statistics.minimum_velocity, s.statistics.maximum_velocity) {
-                (Some(a), Some(b)) => format!("{a}–{b}"),
-                _ => "—".into(),
-            },
-            "Minimum to maximum",
-            BLUE,
-        );
-        metric(
-            ui,
-            "VELOCITY SPREAD",
-            &num(s.statistics.velocity_spread),
-            "Variation between hits",
-            BLUE,
-        );
-    });
-    ui.add_space(5.0);
-    distribution(ui, "VELOCITY DISTRIBUTION", &values, false);
-    ui.weak("MIDI velocity is the recorded MIDI hit-intensity value, not a direct measurement of physical force.");
-}
-
-fn distribution(ui: &mut egui::Ui, title: &str, values: &[f64], centered: bool) {
-    ui.strong(title);
-    if values.len() < 3 {
-        ui.weak("Not enough data for a distribution.");
-        return;
-    }
-    const N: usize = 18;
-    let (min, max) = if centered {
-        let e = values
-            .iter()
-            .map(|v| v.abs())
-            .fold(50.0_f64, f64::max)
-            .ceil();
-        (-e, e)
-    } else {
-        (0.0, 127.0)
+    let range = match (st.minimum_velocity, st.maximum_velocity) {
+        (Some(a), Some(b)) => format!("{a}–{b}"),
+        _ => "—".into(),
     };
-    let mut bins = [0usize; N];
-    for v in values {
-        let i = (((v.clamp(min, max) - min) / (max - min)) * N as f64).floor() as usize;
-        bins[i.min(N - 1)] += 1;
-    }
-    let peak = *bins.iter().max().unwrap_or(&1);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(240.0), 120.0),
-        egui::Sense::hover(),
-    );
-    let p = ui.painter_at(rect);
-    let plot = rect.shrink2(egui::vec2(7.0, 21.0));
-    if centered {
-        p.line_segment(
-            [
-                egui::pos2(plot.center().x, plot.top()),
-                egui::pos2(plot.center().x, plot.bottom()),
-            ],
-            egui::Stroke::new(2.0_f32, egui::Color32::from_gray(155)),
-        );
-    }
-    for (i, c) in bins.iter().enumerate() {
-        let x0 = plot.left() + i as f32 / N as f32 * plot.width();
-        let x1 = plot.left() + (i + 1) as f32 / N as f32 * plot.width();
-        let h = *c as f32 / peak.max(1) as f32 * plot.height();
-        p.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(x0 + 1.0, plot.bottom() - h),
-                egui::pos2(x1 - 1.0, plot.bottom()),
+    let accent = ui.visuals().hyperlink_color;
+    metrics(
+        ui,
+        &[
+            Metric(
+                "Average velocity",
+                num(st.average_velocity),
+                "MIDI hit intensity".into(),
+                accent,
             ),
-            1.0,
-            if centered && i < N / 2 { ORANGE } else { BLUE },
-        );
-    }
-    p.text(
-        plot.left_bottom(),
-        egui::Align2::LEFT_TOP,
-        format!("{min:.0}"),
-        egui::FontId::proportional(13.0),
-        egui::Color32::LIGHT_GRAY,
+            Metric("Range", range, "Minimum to maximum".into(), accent),
+            Metric(
+                "Velocity spread",
+                num(st.velocity_spread),
+                "Variation between hits".into(),
+                accent,
+            ),
+        ],
     );
-    if centered {
-        p.text(
-            plot.center_bottom(),
-            egui::Align2::CENTER_TOP,
-            "0 ms",
-            egui::FontId::proportional(13.0),
-            egui::Color32::WHITE,
-        );
-    }
-    p.text(
-        plot.right_bottom(),
-        egui::Align2::RIGHT_TOP,
-        format!("{max:.0}"),
-        egui::FontId::proportional(13.0),
-        egui::Color32::LIGHT_GRAY,
-    );
+    ui.add_space(5.0);
+    distribution(ui, "Velocity distribution", &s.velocity);
 }
 
-fn drums(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
+fn drums(ui: &mut egui::Ui, s: &SessionReport) {
     let list = ordered(s);
     if list.is_empty() {
         ui.weak("No mapped drum performance is available.");
@@ -410,11 +193,11 @@ fn drums(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
         ui.label(
             egui::RichText::new(format!(
                 "AREA TO WORK ON  •  {} — {:.1}% accuracy",
-                c.instrument_label(),
+                c.label(),
                 x.accuracy
             ))
             .strong()
-            .color(ORANGE),
+            .color(crate::readable(ui, ORANGE)),
         );
         ui.add_space(5.0);
     }
@@ -454,7 +237,7 @@ fn drums(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
                 });
         });
 }
-fn ordered(s: &CompletedPracticeSession) -> Vec<(DrumComponent, &DrumSessionStatistics)> {
+fn ordered(s: &SessionReport) -> Vec<(DrumComponent, &DrumSessionStatistics)> {
     [
         DrumComponent::Kick,
         DrumComponent::Snare,
@@ -462,7 +245,9 @@ fn ordered(s: &CompletedPracticeSession) -> Vec<(DrumComponent, &DrumSessionStat
         DrumComponent::HiHatOpen,
         DrumComponent::HiHatPedal,
         DrumComponent::Ride,
+        DrumComponent::RideBell,
         DrumComponent::Crash,
+        DrumComponent::Crash2,
         DrumComponent::HiTom,
         DrumComponent::MidTom,
         DrumComponent::LowTom,
@@ -480,13 +265,9 @@ fn weakest<'a>(
         .min_by(|a, b| a.1.accuracy.total_cmp(&b.1.accuracy))
 }
 
-fn insights(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
+fn insights(ui: &mut egui::Ui, s: &SessionReport) {
     let mut any = false;
-    let n = s
-        .hits
-        .iter()
-        .filter(|h| h.timing_offset_ms.is_some())
-        .count();
+    let n = s.timing.count;
     if n >= 10 {
         if let Some(v) = s.statistics.average_timing_offset_ms {
             ui.label(format!(
@@ -500,7 +281,7 @@ fn insights(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
     if let Some((c, x)) = weakest(&d) {
         ui.label(format!(
             "Area to work on  •  {} currently has the lowest supported accuracy ({:.1}%).",
-            c.instrument_label(),
+            c.label(),
             x.accuracy
         ));
         any = true;
@@ -511,31 +292,42 @@ fn insights(ui: &mut egui::Ui, s: &CompletedPracticeSession) {
 }
 fn history(
     ui: &mut egui::Ui,
-    app: &mut DrumApp,
-    sessions: &[CompletedPracticeSession],
-    selected: &CompletedPracticeSession,
-) {
-    egui::Grid::new("practice_history")
-        .striped(true)
-        .min_col_width(105.0)
-        .show(ui, |ui| {
-            for h in ["DATE", "BPM", "ACCURACY", "CONSISTENCY"] {
-                ui.strong(h);
-            }
-            ui.end_row();
-            for s in sessions {
-                if ui
-                    .selectable_label(s.id == selected.id, date(s.completed_at_unix_ms))
-                    .clicked()
-                {
-                    app.analysis_session_id = Some(s.id.clone());
-                }
-                ui.label(format!("{:.0}", s.practice_bpm));
-                ui.label(format!("{:.1}%", s.statistics.accuracy));
-                ui.label(pct(s.statistics.consistency));
-                ui.end_row();
+    sessions: &[SessionReport],
+    selected: &SessionReport,
+) -> Option<String> {
+    let mut selection = None;
+    ui.columns(4, |columns| {
+        for (cell, label) in
+            columns
+                .iter_mut()
+                .zip(["Date (UTC)", "BPM", "Accuracy", "Consistency"])
+        {
+            cell.strong(label);
+        }
+    });
+    let height = ui.spacing().interact_size.y;
+    egui::ScrollArea::vertical()
+        .id_salt("session_history")
+        .max_height(320.0)
+        .show_rows(ui, height, sessions.len(), |ui, rows| {
+            for s in &sessions[rows] {
+                ui.columns(4, |cells| {
+                    let time = date_time(s.completed_at_unix_ms);
+                    cells[0].style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    if cells[0]
+                        .add(egui::SelectableLabel::new(s.id == selected.id, &time))
+                        .on_hover_text(&time)
+                        .clicked()
+                    {
+                        selection = Some(s.id.clone());
+                    }
+                    cells[1].label(format!("{:.0}", s.practice_bpm));
+                    cells[2].label(format!("{:.1}%", s.statistics.accuracy));
+                    cells[3].label(pct(s.statistics.consistency));
+                });
             }
         });
+    selection
 }
 
 fn score_color(v: f64) -> egui::Color32 {
@@ -579,11 +371,8 @@ fn ms(v: Option<f64>) -> String {
         .unwrap_or_else(|| "—".into())
 }
 fn duration(s: f64) -> String {
-    format!("{:.0}:{:02.0}", (s / 60.0).floor(), s % 60.0)
-}
-fn date(ms: u64) -> String {
-    let (y, m, d, _, _) = parts(ms);
-    format!("{y:04}-{m:02}-{d:02}")
+    let seconds = s.round() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 fn date_time(ms: u64) -> String {
     let (y, m, d, h, n) = parts(ms);

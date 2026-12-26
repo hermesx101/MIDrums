@@ -380,6 +380,7 @@ mod tests {
             input_timestamp_micros: None,
             expected_drum: None,
             actual_drum: None,
+            target_tick: None,
             expected_time_seconds: None,
             actual_time_seconds: None,
             timing_offset_ms: Some(offset),

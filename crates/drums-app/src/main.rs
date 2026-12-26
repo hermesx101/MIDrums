@@ -1,24 +1,21 @@
 //! Egui/eframe application shell for MI Drums.
 //!
-//! This crate is deliberately tiny: it owns the egui/eframe front-end and
-//! delegates all MIDI work to `drums-core`. The MIDI backend runs its own
-//! real-time thread (inside the midir callback); the GUI thread only drains a
-//! thread-safe event channel each frame and displays the results. The GUI
-//! frame rate is never a timing source — every event carries the
-//! high-resolution timestamp captured at the moment it was received.
-//!
-//! Two focused configuration flows complement the practice UI:
-//! - the **setup wizard** (`wizard_ui`), which learns each drum's MIDI note by
-//!   waiting for, and asking the user to confirm, real MIDI hits, and
-//! - the **manual mapping** view (`mapping_ui`) for inspecting/editing a
-//!   device's saved configuration. Mapping, timing, and scoring behavior stays
-//!   in `drums-core` so the front-end does not duplicate domain logic.
+//! The MIDI callback timestamps events before the UI receives them. Mapping,
+//! transport and scoring live in drums-core. Import and audio processing jobs
+//! report back through channels so rendering never waits for inference.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_output;
 mod backing_audio;
+mod backing_ui;
+mod chart_editor;
 mod click_audio;
+mod coach;
+mod coach_ui;
+mod import_ui;
+mod imports;
+mod library_ui;
 mod mapping_ui;
 mod midi_file_ui;
 mod monitor_ui;
@@ -27,7 +24,13 @@ mod performance_analysis_ui;
 mod practice_settings;
 mod preferences_ui;
 mod progress_ui;
+mod removal_ui;
+mod report_ui;
+mod reports;
+mod routine_ui;
+mod stems;
 mod track_library;
+mod track_sources;
 mod wizard_ui;
 
 use std::sync::Arc;
@@ -40,9 +43,8 @@ use drums_core::mapping::{
 use drums_core::time::{SharedClock, SystemClock};
 use drums_core::{
     new_session_id, suggest_subdivision, ActualHit, CompletedPracticeSession, MatchingConfig,
-    Metronome, MidiBackend, MidiEvent, MidiFile, MusicalTransport, PortInfo, PracticeResult,
-    PracticeSession, PracticeSessionStore, SessionBuildMetadata, Subdivision,
-    SubdivisionSuggestion, Timeline,
+    Metronome, MidiBackend, MidiEvent, MidiFile, MusicalTransport, PortInfo, PracticeSession,
+    PracticeSessionStore, SessionBuildMetadata, Subdivision, SubdivisionSuggestion,
 };
 use eframe::egui;
 use practice_settings::{AccentColour, ThemePreference, UiScale};
@@ -54,11 +56,11 @@ const DEFAULT_PRACTICE_LOOKAHEAD_SECONDS: f64 = 4.0;
 const AUDIO_OUTPUT_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Top-level views the app can show.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum View {
-    /// Phase 1 live MIDI monitor.
+    /// Live MIDI monitor.
     Monitor,
-    /// Phase 2 setup wizard.
+    /// Setup wizard.
     Setup,
     Mapping,
     TrackLibrary,
@@ -82,6 +84,7 @@ enum PracticeLoopMode {
     TwoBars,
     FourBars,
     EightBars,
+    FullTrack,
     Custom,
 }
 
@@ -103,6 +106,7 @@ impl PracticeLoopMode {
             Self::TwoBars => "2 Bars",
             Self::FourBars => "4 Bars",
             Self::EightBars => "8 Bars",
+            Self::FullTrack => "Full track",
             Self::Custom => "Custom",
         }
     }
@@ -120,6 +124,7 @@ impl PracticeLoopMode {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_drag_and_drop(true)
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([640.0, 420.0])
             .with_title("MI Drums"),
@@ -173,28 +178,31 @@ struct DrumApp {
     mapping_last_note_component: Option<drums_core::DrumComponent>,
     /// Currently selected view/tab.
     view: View,
+    settings_origin: View,
     imported_midi: Option<MidiFile>,
     selected_drum_track: Option<usize>,
+    imports: import_ui::ImportUi,
     midi_import_error: Option<String>,
     transport: Option<MusicalTransport>,
-    timeline: Option<Timeline>,
     practice_session: Option<PracticeSession>,
+    coach: coach::Coach,
     session_store: PracticeSessionStore,
     active_session_recording: Option<ActiveSessionRecording>,
-    last_live_hit: Option<ActualHit>,
-    displayed_practice_result: Option<PracticeResult>,
-    displayed_result_since: Option<Instant>,
-    observed_practice_result_count: usize,
     last_transport_update: Instant,
     metronome: Metronome,
     subdivision_auto: bool,
     subdivision_suggestion: Option<SubdivisionSuggestion>,
     metronome_enabled: bool,
+    practice_options: bool,
+    focus_mode: bool,
+    controls_until: Instant,
+    quality: practice_settings::Quality,
+    show_next: bool,
     /// Persisted presentation-only filter for the Timeline practice view.
     expected_drums_only: bool,
     /// Logical drum roles cached when the active lesson context changes.
     expected_timeline_drums: midi_file_ui::ExpectedTimelineDrums,
-    /// UI-only future window for the Phase 5A rhythm chart.
+    /// Seconds of upcoming notes shown on the timeline.
     practice_lookahead_seconds: f64,
     practice_loop_mode: PracticeLoopMode,
     practice_loop_start_tick: u64,
@@ -207,18 +215,16 @@ struct DrumApp {
     count_in_end_tick: u64,
     count_in_target_tick: u64,
     track_library: Vec<LibraryEntry>,
+    reports: reports::Cache,
     library_search: String,
     library_sort: LibrarySort,
-    library_rename_path: Option<String>,
-    library_rename_buffer: String,
-    library_remove_path: Option<String>,
+    library_index: track_library::LibraryIndex,
+    library_dialog: Option<library_ui::TrackDialog>,
     current_library_path: Option<String>,
     library_selected_path: Option<String>,
     completion_saved: bool,
     analysis_track_path: Option<String>,
     analysis_session_id: Option<String>,
-    progress_track_path: Option<String>,
-    progress_data: Option<drums_core::TrackProgress>,
     notation_score: Option<drums_core::DrumNotationScore>,
     notation_zoom: f32,
     notation_follow_playback: bool,
@@ -229,6 +235,7 @@ struct DrumApp {
     manual_audio_refresh_pending: bool,
     last_audio_output_refresh: Instant,
     backing_audio: backing_audio::BackingAudio,
+    separation: Option<stems::Job>,
     audio_sync_offset_ms: f64,
     midi_input_latency_ms: f64,
     start_audio_with_practice: bool,
@@ -256,6 +263,9 @@ impl DrumApp {
             theme: self.theme_preference,
             accent_colour: self.accent_colour,
             ui_scale: self.ui_scale,
+            practice_plan: self.coach.plan.clone(),
+            show_next: self.show_next,
+            quality: self.quality,
         })
     }
 
@@ -285,15 +295,11 @@ impl DrumApp {
 
         self.imported_midi = None;
         self.selected_drum_track = None;
+        self.imports = Default::default();
         self.midi_import_error = None;
         self.transport = None;
-        self.timeline = None;
         self.practice_session = None;
         self.active_session_recording = None;
-        self.last_live_hit = None;
-        self.displayed_practice_result = None;
-        self.displayed_result_since = None;
-        self.observed_practice_result_count = 0;
         self.last_transport_update = Instant::now();
         self.metronome = Metronome::new(Subdivision::Eighth);
         self.subdivision_auto = true;
@@ -303,6 +309,9 @@ impl DrumApp {
         self.expected_timeline_drums = midi_file_ui::ExpectedTimelineDrums::default();
         self.practice_lookahead_seconds = DEFAULT_PRACTICE_LOOKAHEAD_SECONDS;
         self.practice_loop_mode = PracticeLoopMode::Off;
+        self.coach = coach::Coach::default();
+        self.show_next = true;
+        self.quality = defaults.quality;
         self.practice_loop_start_tick = 0;
         self.practice_loop_end_tick = 0;
         self.practice_loop_start_bar = 1;
@@ -313,19 +322,18 @@ impl DrumApp {
         self.count_in_end_tick = 0;
         self.count_in_target_tick = 0;
 
+        self.settings_origin = View::TrackLibrary;
         self.track_library.clear();
+        self.library_index.invalidate();
+        self.reports = Default::default();
         self.library_search.clear();
         self.library_sort = LibrarySort::RecentlyAdded;
-        self.library_rename_path = None;
-        self.library_rename_buffer.clear();
-        self.library_remove_path = None;
+        self.library_dialog = None;
         self.current_library_path = None;
         self.library_selected_path = None;
         self.completion_saved = false;
         self.analysis_track_path = None;
         self.analysis_session_id = None;
-        self.progress_track_path = None;
-        self.progress_data = None;
         self.notation_score = None;
         self.notation_zoom = 1.0;
         self.notation_follow_playback = false;
@@ -361,6 +369,16 @@ impl DrumApp {
     }
 
     fn navigate_away_from_practice(&mut self, view: View) {
+        if matches!(
+            self.view,
+            View::TrackLibrary
+                | View::Practice
+                | View::PerformanceAnalysis
+                | View::Progress
+                | View::SheetMusic
+        ) {
+            self.settings_origin = self.view;
+        }
         if let Some(transport) = self.transport.as_mut() {
             transport.pause();
             self.metronome.sync_to_transport(transport);
@@ -389,6 +407,7 @@ impl DrumApp {
     }
 
     fn save_track_library(&mut self) -> bool {
+        self.library_index.invalidate();
         match track_library::save(&self.track_library) {
             Ok(()) => true,
             Err(error) => {
@@ -522,6 +541,7 @@ impl DrumApp {
             mapping_last_input: None,
             mapping_last_detected_component: None,
             mapping_last_note_component: None,
+            settings_origin: View::TrackLibrary,
             view: if needs_initial_setup {
                 View::Setup
             } else {
@@ -529,21 +549,23 @@ impl DrumApp {
             },
             imported_midi: None,
             selected_drum_track: None,
+            imports: Default::default(),
             midi_import_error: None,
             transport: None,
-            timeline: None,
             practice_session: None,
+            coach: coach::Coach::new(practice_settings.practice_plan),
             session_store: PracticeSessionStore::default(),
             active_session_recording: None,
-            last_live_hit: None,
-            displayed_practice_result: None,
-            displayed_result_since: None,
-            observed_practice_result_count: 0,
             last_transport_update: Instant::now(),
             metronome: Metronome::new(Subdivision::Eighth),
             subdivision_auto: true,
             subdivision_suggestion: None,
             metronome_enabled: false,
+            practice_options: false,
+            focus_mode: false,
+            controls_until: Instant::now(),
+            show_next: practice_settings.show_next,
+            quality: practice_settings.quality,
             expected_drums_only: practice_settings.expected_drums_only,
             expected_timeline_drums: midi_file_ui::ExpectedTimelineDrums::default(),
             practice_lookahead_seconds: DEFAULT_PRACTICE_LOOKAHEAD_SECONDS,
@@ -558,18 +580,16 @@ impl DrumApp {
             count_in_end_tick: 0,
             count_in_target_tick: 0,
             track_library: track_library::load(),
+            reports: Default::default(),
             library_search: String::new(),
             library_sort: LibrarySort::RecentlyAdded,
-            library_rename_path: None,
-            library_rename_buffer: String::new(),
-            library_remove_path: None,
+            library_index: Default::default(),
+            library_dialog: None,
             current_library_path: None,
             library_selected_path: None,
             completion_saved: false,
             analysis_track_path: None,
             analysis_session_id: None,
-            progress_track_path: None,
-            progress_data: None,
             notation_score: None,
             notation_zoom: 1.0,
             notation_follow_playback: false,
@@ -584,6 +604,7 @@ impl DrumApp {
             manual_audio_refresh_pending: false,
             last_audio_output_refresh: Instant::now(),
             backing_audio,
+            separation: None,
             audio_sync_offset_ms: practice_settings.audio_sync_offset_ms,
             midi_input_latency_ms: practice_settings.midi_input_latency_ms,
             start_audio_with_practice: practice_settings.start_audio_with_practice,
@@ -659,10 +680,10 @@ impl DrumApp {
         hit.elapsed_seconds =
             drums_core::compensate_midi_input(hit.elapsed_seconds, self.midi_input_latency_ms);
         hit.transport_tick = transport.effective_tick_at_seconds(hit.elapsed_seconds);
-        self.last_live_hit = Some(hit.clone());
         if transport.is_playing() && !self.count_in_active {
+            let end = self.active_loop_region().map(|(_, end)| end);
             if let Some(session) = self.practice_session.as_mut() {
-                session.record_hit(hit, transport);
+                session.record_hit_before(hit, transport, end);
             }
         }
     }
@@ -700,6 +721,15 @@ impl DrumApp {
                     Err(error) => (None, Some(error)),
                 };
                 self.active_config = stored.clone();
+                // Opening a lesson before connecting must also pick up split cymbals.
+                if stored.is_some()
+                    && self
+                        .practice_session
+                        .as_ref()
+                        .is_some_and(|s| s.results().is_empty())
+                {
+                    self.rebuild_timeline();
+                }
                 self.midi_input_resolver.reset();
                 self.mapping_last_note_component = None;
                 self.mapping_draft = None;
@@ -748,52 +778,15 @@ impl DrumApp {
         self.mapping_draft = None;
         self.mapping_last_input = None;
         self.mapping_last_detected_component = None;
-        self.last_live_hit = None;
         self.status = "Disconnected.".to_string();
     }
 
-    fn import_midi_clicked(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("MIDI files", &["mid", "midi"])
-            .set_title("Import MIDI file")
-            .pick_file()
-        else {
-            return;
-        };
-        match MidiFile::from_path(&path) {
-            Ok(file) => {
-                let library_path = path.to_string_lossy().into_owned();
-                if !self
-                    .track_library
-                    .iter()
-                    .any(|entry| entry.path == library_path)
-                {
-                    self.track_library.push(LibraryEntry {
-                        path: library_path,
-                        display_name: file.filename.clone(),
-                        bpm: file.tempo_events.first().map(|tempo| tempo.bpm()),
-                        time_signature: file
-                            .time_signature_events
-                            .first()
-                            .map(|value| format!("{}/{}", value.numerator, value.denominator())),
-                        duration_seconds: file.duration_seconds,
-                        note_count: file.tracks.iter().map(|track| track.note_event_count).sum(),
-                        likely_drums: file.tracks.iter().any(|track| track.likely_drum),
-                        added_at: track_library::now_seconds(),
-                        last_practiced_at: None,
-                        last_accuracy: None,
-                    });
-                    self.save_track_library();
-                }
-                self.library_selected_path = Some(path.to_string_lossy().into_owned());
-                self.midi_import_error = None;
-                self.view = View::TrackLibrary;
-            }
-            Err(error) => {
-                self.midi_import_error = Some(error.to_string());
-                self.view = View::TrackLibrary;
-            }
-        }
+    fn current_draft(&self) -> bool {
+        self.current_library_path.as_ref().is_some_and(|path| {
+            self.track_library
+                .iter()
+                .any(|entry| entry.draft && &entry.path == path)
+        })
     }
 
     fn rebuild_timeline(&mut self) {
@@ -803,43 +796,51 @@ impl DrumApp {
             self.selected_drum_track,
             &self.transport,
         ) else {
-            self.timeline = None;
             self.practice_session = None;
+            self.notation_score = None;
             self.expected_timeline_drums = midi_file_ui::ExpectedTimelineDrums::default();
-            self.displayed_practice_result = None;
-            self.displayed_result_since = None;
-            self.observed_practice_result_count = 0;
             return;
         };
         let notes = file.expected_notes_for_track(track, self.active_config.as_ref());
         self.expected_timeline_drums = midi_file_ui::ExpectedTimelineDrums::from_expected(&notes);
-        self.notation_score = drums_core::DrumNotationScore::from_expected_notes(file, &notes);
+        self.notation_score =
+            drums_core::DrumNotationScore::build(file, &notes, self.current_draft());
         let suggestion = suggest_subdivision(file.timing, &notes);
         self.subdivision_suggestion = Some(suggestion);
         if self.subdivision_auto {
             self.metronome.set_subdivision(suggestion.subdivision);
             self.metronome.sync_to_transport(transport);
         }
-        self.practice_session = Some(PracticeSession::new(
-            notes.clone(),
-            MatchingConfig::default(),
-        ));
-        self.displayed_practice_result = None;
-        self.displayed_result_since = None;
-        self.observed_practice_result_count = 0;
-        self.timeline = Some(Timeline::from_expected_notes(
-            notes,
-            transport.position_map(),
-            file.duration_ticks,
-        ));
+        let session = PracticeSession::new(notes, MatchingConfig::default());
+        self.practice_session = Some(if self.current_draft() {
+            session.with_optional_notes(|note| note.velocity == chart_editor::OPTIONAL)
+        } else {
+            session
+        });
     }
 
     fn open_library_entry(&mut self, path: &str) -> Result<(), String> {
-        self.backing_audio.unload();
         let file = MidiFile::from_path(path).map_err(|error| error.to_string())?;
+        self.backing_audio.unload();
+        if let Some((audio, draft)) = self
+            .track_library
+            .iter()
+            .find(|entry| entry.path == path)
+            .and_then(|entry| entry.backing_path.as_ref().map(|path| (path, entry.draft)))
+        {
+            if let Err(e) = self.backing_audio.load(audio) {
+                self.backing_audio.error = Some(format!("{} · {e}", audio.display()));
+            } else if draft && self.backing_audio.mix_ready {
+                self.backing_audio.prefer_drumless();
+            }
+        }
+        self.coach.reset_track();
         self.selected_drum_track = file.suggested_drum_track();
         self.transport = Some(MusicalTransport::from_midi_file(&file));
         self.imported_midi = Some(file);
+        self.practice_loop_mode = PracticeLoopMode::Off;
+        self.practice_loop_iteration = 1;
+        self.count_in_active = false;
         self.current_library_path = Some(path.to_string());
         self.library_selected_path = Some(path.to_string());
         self.completion_saved = false;
@@ -855,12 +856,16 @@ impl DrumApp {
         let (Some(file), Some(track)) = (&self.imported_midi, self.selected_drum_track) else {
             return Err("No drum track was found in this MIDI file.".into());
         };
-        self.notation_score = drums_core::DrumNotationScore::from_midi(file, track);
+        self.notation_score =
+            drums_core::DrumNotationScore::from_track(file, track, self.current_draft());
+
         self.view = View::SheetMusic;
         Ok(())
     }
 
     fn restart_practice(&mut self, play: bool) {
+        self.coach.ramp.reset();
+        self.practice_loop_iteration = 1;
         self.completion_saved = false;
         self.active_session_recording = None;
         self.count_in_active = false;
@@ -872,9 +877,6 @@ impl DrumApp {
         if let Some(session) = self.practice_session.as_mut() {
             session.on_seek_to_tick(0, transport);
         }
-        self.displayed_practice_result = None;
-        self.displayed_result_since = None;
-        self.observed_practice_result_count = 0;
         if play {
             if self.count_in_bars > 0 {
                 self.count_in_active = true;
@@ -904,6 +906,9 @@ impl DrumApp {
     }
 
     fn stop_practice(&mut self) {
+        self.coach.ramp.reset();
+        self.practice_loop_iteration = 1;
+        self.count_in_active = false;
         let Some(transport) = self.transport.as_mut() else {
             return;
         };
@@ -912,9 +917,6 @@ impl DrumApp {
         if let Some(session) = self.practice_session.as_mut() {
             session.on_stop();
         }
-        self.displayed_practice_result = None;
-        self.displayed_result_since = None;
-        self.observed_practice_result_count = 0;
         self.active_session_recording = None;
         self.backing_audio.stop();
     }
@@ -976,6 +978,7 @@ impl DrumApp {
         let accuracy = completed.statistics.accuracy;
         match self.session_store.append(completed) {
             Ok(()) => {
+                self.reports = Default::default();
                 if let Some(entry) = self
                     .track_library
                     .iter_mut()
@@ -995,12 +998,17 @@ impl DrumApp {
     }
 
     fn active_loop_region(&self) -> Option<(u64, u64)> {
+        let transport = self.transport.as_ref()?;
+        // Compare the precise position. The displayed tick rounds up shortly before a wrap.
         (self.practice_loop_mode != PracticeLoopMode::Off
-            && self.practice_loop_start_tick < self.practice_loop_end_tick)
-            .then_some((self.practice_loop_start_tick, self.practice_loop_end_tick))
+            && self.practice_loop_start_tick < self.practice_loop_end_tick
+            && transport.elapsed_seconds()
+                < transport.effective_seconds_at_tick(self.practice_loop_end_tick))
+        .then_some((self.practice_loop_start_tick, self.practice_loop_end_tick))
     }
 
     fn configure_loop(&mut self, mode: PracticeLoopMode) {
+        self.coach.ramp.reset();
         self.practice_loop_mode = mode;
         self.practice_loop_iteration = 1;
         let Some(transport) = self.transport.as_ref() else {
@@ -1015,6 +1023,13 @@ impl DrumApp {
         if let Some(bars) = mode.bars() {
             self.practice_loop_start_bar = current_bar;
             self.practice_loop_end_bar = (current_bar + bars).min(last_bar + 1);
+        } else if mode == PracticeLoopMode::FullTrack {
+            self.practice_loop_start_bar = 1;
+            self.practice_loop_end_bar = transport
+                .position_map()
+                .position_at_tick(final_tick.saturating_sub(1))
+                .measure
+                + 1;
         } else if mode == PracticeLoopMode::Custom {
             self.practice_loop_start_bar = self.practice_loop_start_bar.clamp(1, last_bar);
             self.practice_loop_end_bar = self
@@ -1033,6 +1048,7 @@ impl DrumApp {
 }
 impl eframe::App for DrumApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        import_ui::update(self, ctx);
         self.frames = self.frames.wrapping_add(1);
 
         // Periodic (~1s) disconnect detection. Cheap re-enumeration only.
@@ -1064,25 +1080,29 @@ impl eframe::App for DrumApp {
         }
         let elapsed = now.duration_since(self.last_transport_update);
         self.last_transport_update = now;
+        let routine_playing = self.view == View::Practice
+            && !self.count_in_active
+            && self
+                .transport
+                .as_ref()
+                .is_some_and(MusicalTransport::is_playing);
         let mut reached_song_end = false;
         let loop_region = if self.count_in_active {
             None
         } else {
             self.active_loop_region()
         };
-        let mut loop_wraps = 0;
         if let Some(transport) = self.transport.as_mut() {
             let was_playing = transport.is_playing();
-            loop_wraps = transport.advance_by_looping(elapsed, loop_region);
+            let loop_wraps = transport.advance_by_looping(elapsed, loop_region);
             if self.count_in_active && transport.current_tick() >= self.count_in_end_tick {
                 transport.seek(self.count_in_target_tick.min(i64::MAX as u64) as i64);
                 transport.play();
                 self.count_in_active = false;
                 self.metronome.reset();
                 if let Some(session) = self.practice_session.as_mut() {
-                    session.reset();
+                    session.start_at_bar(self.count_in_target_tick);
                 }
-                self.observed_practice_result_count = 0;
                 if self.start_audio_with_practice && self.backing_audio.is_loaded() {
                     let position = drums_core::audio_position(
                         transport.elapsed_seconds(),
@@ -1097,6 +1117,17 @@ impl eframe::App for DrumApp {
                 && !transport.is_playing()
                 && transport.current_tick() == transport.final_tick();
             if loop_wraps > 0 {
+                if let (Some(session), Some((start, end))) =
+                    (&mut self.practice_session, loop_region)
+                {
+                    let pass = session.on_loop_wrap(start, end);
+                    self.practice_loop_iteration += loop_wraps;
+                    if self.view == View::Practice && !self.backing_audio.is_loaded() {
+                        self.coach
+                            .ramp
+                            .after_pass(pass, start, end, transport, loop_wraps);
+                    }
+                }
                 if self.start_audio_with_practice && self.backing_audio.is_loaded() {
                     let position = drums_core::audio_position(
                         transport.elapsed_seconds(),
@@ -1129,12 +1160,6 @@ impl eframe::App for DrumApp {
 
         // Sample live hits only after bringing the single musical transport up
         // to date for this frame, avoiding a one-frame-old transport tick.
-        if loop_wraps > 0 {
-            if let (Some(session), Some((start, end))) = (&mut self.practice_session, loop_region) {
-                session.on_loop_wrap(start, end);
-                self.practice_loop_iteration += loop_wraps;
-            }
-        }
         self.drain_events();
         if self.view == View::Practice && !self.count_in_active {
             if let (Some(session), Some(transport)) = (&mut self.practice_session, &self.transport)
@@ -1145,23 +1170,16 @@ impl eframe::App for DrumApp {
                 }
             }
         }
-        if let Some(session) = &self.practice_session {
-            let result_count = session.results().len();
-            if result_count < self.observed_practice_result_count {
-                self.displayed_practice_result = None;
-                self.displayed_result_since = None;
-            } else if result_count > self.observed_practice_result_count {
-                self.displayed_practice_result = session.results().last().cloned();
-                self.displayed_result_since = Some(now);
-            }
-            self.observed_practice_result_count = result_count;
-        }
+
         if reached_song_end && self.view == View::Practice {
             self.backing_audio.stop();
             self.persist_completed_session();
         }
 
-        let mut import_midi = false;
+        if routine_playing {
+            self.advance_routine(elapsed, reached_song_end);
+        }
+        let mut show_import = false;
         let mut restart = false;
         let mut start_resume = false;
         let mut stop = false;
@@ -1169,23 +1187,42 @@ impl eframe::App for DrumApp {
         let mut refresh_midi_devices = false;
         let mut connect_midi_device = false;
         let mut disconnect_midi_device = false;
-        egui::TopBottomPanel::top("application_menu")
+        if self.view != View::Practice {
+            self.focus_mode = false;
+            self.practice_options = false;
+        } else if !self.practice_options && self.coach.panel.is_none() && !self.coach.routine_open {
+            if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+                self.focus_mode = !self.focus_mode;
+                self.controls_until = now;
+            }
+            if self.focus_mode && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.focus_mode = false;
+            }
+            if self.focus_mode
+                && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_click())
+            {
+                self.controls_until = now + std::time::Duration::from_secs(3);
+                ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            }
+        }
+        if !self.focus_mode {
+            egui::TopBottomPanel::top("application_menu")
             .frame(egui::Frame::default()
                 .fill(ctx.style().visuals.window_fill)
-                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_gray(55)))
+                .stroke(ctx.style().visuals.widgets.noninteractive.bg_stroke)
                 .inner_margin(egui::Margin::symmetric(10, 5)))
             .show(ctx, |ui| {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("MI Drums")
+                    egui::RichText::new("MI Drums").color(ui.visuals().hyperlink_color)
                         .strong()
                         .size(20.0),
                 );
                 ui.separator();
                 ui.menu_button("File", |ui| {
-                    if ui.button("Import MIDI...").clicked() {
-                        import_midi = true;
+                    if ui.button("Add track…").clicked() {
+                        show_import = true;
                         ui.close_menu();
                     }
                     if ui.button("Track Library").clicked() {
@@ -1199,6 +1236,14 @@ impl eframe::App for DrumApp {
                 });
                 ui.menu_button("Practice", |ui| {
                     let available = self.transport.is_some() && self.practice_session.is_some();
+                    if ui.add_enabled(available,egui::Button::new("Timing by bar")).clicked(){
+                        self.review_live();
+                        ui.close_menu();
+                    }
+                    if ui.button("Daily routine").clicked() {
+                        self.open_routine();
+                        ui.close_menu();
+                    }
                     if ui
                         .add_enabled(available, egui::Button::new("Practice Timeline"))
                         .clicked()
@@ -1217,7 +1262,7 @@ impl eframe::App for DrumApp {
                     {
                         self.analysis_track_path = self.current_library_path.clone();
                         self.analysis_session_id = None;
-                        self.view = View::PerformanceAnalysis;
+                        self.navigate_away_from_practice(View::PerformanceAnalysis);
                         ui.close_menu();
                     }
                     if ui
@@ -1227,20 +1272,9 @@ impl eframe::App for DrumApp {
                         )
                         .clicked()
                     {
-                        if let Some(track) = self.current_library_path.clone() {
-                            match self.session_store.load_for_track(&track) {
-                                Ok(sessions) => {
-                                    self.progress_data = Some(
-                                        drums_core::TrackProgress::from_sessions(&sessions),
-                                    );
-                                    self.progress_track_path = Some(track);
-                                    self.view = View::Progress;
-                                }
-                                Err(error) => {
-                                    self.status = format!("Could not load progress: {error}")
-                                }
-                            }
-                        }
+                        self.analysis_track_path = self.current_library_path.clone();
+                        self.analysis_session_id = None;
+                        self.navigate_away_from_practice(View::Progress);
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1272,7 +1306,12 @@ impl eframe::App for DrumApp {
                     }
                 });
                 ui.menu_button("Settings", |ui| {
-                    ui.strong("View");
+                    if ui.button("Appearance and preferences").clicked() {
+                        self.navigate_away_from_practice(View::Preferences);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.strong("Practice view");
                     let previous_view = self.practice_visual;
                     ui.selectable_value(
                         &mut self.practice_visual,
@@ -1333,10 +1372,6 @@ impl eframe::App for DrumApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("Preferences").clicked() {
-                        self.navigate_away_from_practice(View::Preferences);
-                        ui.close_menu();
-                    }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.connected {
@@ -1357,7 +1392,7 @@ impl eframe::App for DrumApp {
                         {
                             connect_midi_device = true;
                         }
-                        ui.strong("No device connected");
+
                     }
                     let selected_text = if self.connected {
                         self.backend
@@ -1401,26 +1436,27 @@ impl eframe::App for DrumApp {
             });
             ui.add_space(5.0);
         });
-        if !self.connected {
+        }
+        if !self.connected && matches!(self.view, View::Setup | View::Monitor | View::Mapping) {
             egui::TopBottomPanel::top("midi_disconnected_warning")
                 .frame(
                     egui::Frame::default()
-                        .fill(egui::Color32::from_rgb(38, 33, 24))
+                        .fill(ctx.style().visuals.faint_bg_color)
                         .stroke(egui::Stroke::new(
                             1.0_f32,
-                            egui::Color32::from_rgb(105, 86, 48),
+                            ctx.style().visuals.widgets.noninteractive.bg_stroke.color,
                         ))
                         .inner_margin(egui::Margin::symmetric(10, 4)),
                 )
                 .show(ctx, |ui| {
                     ui.colored_label(
-                        egui::Color32::from_rgb(220, 190, 105),
-                        "MIDI DEVICE DISCONNECTED — connect a device for live drum input.",
+                        ui.visuals().text_color(),
+                        "No kit connected. You can still play tracks and read the score.",
                     );
                 });
         }
-        if import_midi {
-            self.import_midi_clicked();
+        if show_import {
+            self.imports.open();
         }
         if restart {
             self.restart_practice(true);
@@ -1467,18 +1503,18 @@ impl eframe::App for DrumApp {
                     if self.practice_visual == PracticeVisual::SheetMusic {
                         midi_file_ui::show_practice_persistent_header(self, ui);
                         ui.separator();
-                        egui::ScrollArea::vertical()
-                            .id_salt("sheet_music_practice_scroll")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| midi_file_ui::show_practice_sheet_content(self, ui));
+                        midi_file_ui::show_practice_sheet_content(self, ui);
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("practice_page_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| midi_file_ui::show_practice(self, ui));
                     }
+                } else if self.view == View::SheetMusic {
+                    notation_ui::show(self, ui);
                 } else {
                     egui::ScrollArea::vertical()
+                        .id_salt(("page", self.view, &self.analysis_track_path))
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             if matches!(
@@ -1492,19 +1528,52 @@ impl eframe::App for DrumApp {
                                 View::Monitor => monitor_ui::show(self, ui),
                                 View::Setup => wizard_ui::show(self, ui),
                                 View::Mapping => mapping_ui::show(self, ui),
-                                View::TrackLibrary => midi_file_ui::show(self, ui),
-                                View::PerformanceAnalysis => {
-                                    performance_analysis_ui::show(self, ui)
+                                View::TrackLibrary => library_ui::show(self, ui),
+                                View::PerformanceAnalysis | View::Progress => {
+                                    report_ui::show(self, ui)
                                 }
-                                View::Progress => progress_ui::show(self, ui),
-                                View::SheetMusic => notation_ui::show(self, ui),
+
                                 View::Preferences => preferences_ui::show(self, ui),
-                                View::Practice => unreachable!(),
+                                View::Practice | View::SheetMusic => unreachable!(),
                             }
                         });
                 }
             });
 
+        if self.backing_audio.preparing() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            if self.backing_audio.finish_preparing()
+                && self.view == View::Practice
+                && self.start_audio_with_practice
+                && !self.count_in_active
+            {
+                self.resync_backing_audio();
+                if self.transport.as_ref().is_some_and(|t| t.is_playing()) {
+                    self.backing_audio.play();
+                }
+            }
+        }
+        self.backing_audio.poll_waveform();
+        if let Some(job) = &mut self.separation {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            if let Some(result) = job.poll() {
+                if self.backing_audio.mix.as_ref() == Some(&job.target) {
+                    match result {
+                        Ok(()) => {
+                            self.backing_audio.mix_ready = true;
+                            self.backing_audio.prefer_drumless();
+                        }
+                        Err(error) => self.backing_audio.error = Some(error),
+                    }
+                }
+                self.separation = None;
+            }
+        }
+        import_ui::dialog(self, ctx);
+        midi_file_ui::practice_options(self, ctx);
+        coach_ui::show(self, ctx);
+        routine_ui::show(self, ctx);
+        removal_ui::confirm(self, ctx);
         // This second check covers a Play click made during the UI pass above.
         // The transport itself remains driven solely by elapsed monotonic time.
         if self.backing_audio.is_playing()
@@ -1520,18 +1589,15 @@ impl eframe::App for DrumApp {
 }
 
 fn settings_back_button(app: &mut DrumApp, ui: &mut egui::Ui) -> bool {
-    let has_practice = app.transport.is_some() && app.practice_session.is_some();
-    let label = if has_practice {
-        "Back to Practice"
-    } else {
-        "Your Tracks"
+    let label = match app.settings_origin {
+        View::Progress => "Back to Progress",
+        View::PerformanceAnalysis => "Back to Performance Analysis",
+        View::SheetMusic => "Back to Sheet Music",
+        View::Practice => "Back to Practice",
+        _ => "Back to Track Library",
     };
     if ui.button(label).clicked() {
-        app.view = if has_practice {
-            View::Practice
-        } else {
-            View::TrackLibrary
-        };
+        app.view = app.settings_origin;
         true
     } else {
         ui.add_space(8.0);
@@ -1559,34 +1625,63 @@ fn apply_app_appearance(
     let accent = accent_color(accent);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.visuals = egui::Visuals::dark();
-        style.visuals.override_text_color = Some(egui::Color32::from_rgb(220, 222, 218));
-        style.visuals.panel_fill = egui::Color32::from_rgb(27, 27, 27);
-        style.visuals.window_fill = egui::Color32::from_rgb(24, 24, 24);
-        style.visuals.faint_bg_color = egui::Color32::from_rgb(22, 25, 29);
-        style.visuals.extreme_bg_color = egui::Color32::from_rgb(17, 22, 29);
+        style.visuals.override_text_color = Some(egui::Color32::from_rgb(243, 235, 222));
+        style.visuals.panel_fill = egui::Color32::from_rgb(32, 29, 29);
+        style.visuals.window_fill = egui::Color32::from_rgb(40, 36, 35);
+        style.visuals.faint_bg_color = egui::Color32::from_rgb(44, 39, 38);
+        style.visuals.extreme_bg_color = egui::Color32::from_rgb(23, 21, 21);
         style.visuals.widgets.noninteractive.bg_stroke =
             egui::Stroke::new(1.0_f32, egui::Color32::from_gray(55));
-        style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(55, 55, 55);
-        style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(68, 68, 68);
-        style.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(76, 76, 76);
+        style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(65, 56, 52);
+        style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(83, 70, 62);
+        style.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(98, 79, 68);
         configure_shared_style(style, accent);
     });
     ctx.style_mut_of(egui::Theme::Light, |style| {
         style.visuals = egui::Visuals::light();
-        style.visuals.panel_fill = egui::Color32::from_rgb(242, 243, 245);
-        style.visuals.window_fill = egui::Color32::from_rgb(248, 248, 249);
-        style.visuals.faint_bg_color = egui::Color32::from_rgb(232, 235, 239);
-        style.visuals.extreme_bg_color = egui::Color32::from_rgb(220, 224, 230);
+        style.visuals.panel_fill = egui::Color32::from_rgb(249, 245, 238);
+        style.visuals.window_fill = egui::Color32::from_rgb(255, 253, 248);
+        style.visuals.faint_bg_color = egui::Color32::from_rgb(241, 233, 222);
+        style.visuals.extreme_bg_color = egui::Color32::from_rgb(231, 220, 206);
         configure_shared_style(style, accent);
     });
 }
 
+/// Darken bright chart and feedback colours on paper backgrounds.
+fn readable(ui: &egui::Ui, color: egui::Color32) -> egui::Color32 {
+    foreground(ui.visuals().dark_mode, color)
+}
+
+fn foreground(dark: bool, color: egui::Color32) -> egui::Color32 {
+    if dark {
+        return color;
+    }
+    let [r, g, b, _] = color.to_array();
+    let scale = (96.0 / (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32)).min(0.78);
+    egui::Color32::from_rgb(
+        (r as f32 * scale) as u8,
+        (g as f32 * scale) as u8,
+        (b as f32 * scale) as u8,
+    )
+}
+
 fn configure_shared_style(style: &mut egui::Style, accent: egui::Color32) {
+    let accent = foreground(style.visuals.dark_mode, accent);
     style.spacing.interact_size = egui::vec2(40.0, 28.0);
     style.spacing.button_padding = egui::vec2(9.0, 5.0);
     style.spacing.item_spacing = egui::vec2(7.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(10);
-    style.visuals.selection.bg_fill = accent;
+    style.visuals.widgets.inactive.weak_bg_fill = style.visuals.widgets.inactive.bg_fill;
+    style.visuals.widgets.hovered.weak_bg_fill = style.visuals.widgets.hovered.bg_fill;
+    style.visuals.widgets.active.weak_bg_fill = style.visuals.widgets.active.bg_fill;
+    for widget in [
+        &mut style.visuals.widgets.inactive,
+        &mut style.visuals.widgets.hovered,
+        &mut style.visuals.widgets.active,
+    ] {
+        widget.corner_radius = egui::CornerRadius::same(6);
+    }
+    style.visuals.selection.bg_fill = accent.gamma_multiply(0.32);
     style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, accent);
     style.visuals.hyperlink_color = accent;
     style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, accent);

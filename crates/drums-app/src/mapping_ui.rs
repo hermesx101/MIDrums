@@ -74,6 +74,7 @@ pub fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
     }
 
     ui.heading("DRUM MAPPINGS");
+    ui.weak("Use Crash for crash 1 and Ride for the bow. Map Crash 2 and Ride Bell separately to score those notes, or leave them empty for grouped scoring.");
     mapping_list(app, ui, &mut draft);
 
     ui.add_space(10.0);
@@ -97,9 +98,7 @@ pub fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
                 DrumComponent::HiHatPedal,
                 DrumComponent::HiHatPedalPosition,
             ] {
-                if draft.mappings_for(component).next().is_none() {
-                    continue;
-                }
+
                 mapping_row(app, ui, &draft, component);
                 ui.separator();
             }
@@ -244,9 +243,11 @@ fn mapping_component_row(
 }
 
 fn mapping_list(app: &mut DrumApp, ui: &mut egui::Ui, draft: &mut DrumKitConfiguration) {
-    const ORDER: [DrumComponent; 8] = [
+    const ORDER: [DrumComponent; 10] = [
         DrumComponent::Crash,
+        DrumComponent::Crash2,
         DrumComponent::Ride,
+        DrumComponent::RideBell,
         DrumComponent::HiHat,
         DrumComponent::Snare,
         DrumComponent::Kick,

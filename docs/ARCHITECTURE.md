@@ -96,8 +96,11 @@ crates/
       monitor_ui.rs
       wizard_ui.rs
       mapping_ui.rs
+      library_ui.rs
       midi_file_ui.rs
       notation_ui.rs
+      report_ui.rs
+      reports.rs
       performance_analysis_ui.rs
       progress_ui.rs
       preferences_ui.rs
@@ -141,13 +144,19 @@ Files/
 | `monitor_ui.rs` | Live MIDI Monitor view. |
 | `wizard_ui.rs` | Rendering/actions for the core Setup Wizard. |
 | `mapping_ui.rs` | Manual mapping editor and live reassignment workflow. |
-| `midi_file_ui.rs` | Track Library and the main Practice UI, including Timeline rendering and practice controls. |
+| `library_ui.rs` | Library browsing, pagination, actions and on-demand MIDI details. |
+| `midi_file_ui.rs` | Practice controls and timeline rendering. |
 | `notation_ui.rs` | Standalone and practice-integrated Sheet Music rendering. |
+| `reports.rs` | Background history loading and cached track summaries, histogram bins and trend points. |
+| `report_ui.rs` | Shared report navigation and metric layout. |
 | `performance_analysis_ui.rs` | Detailed persisted-session analysis. |
 | `progress_ui.rs` | Multi-session charts, comparisons, and insights. |
 | `preferences_ui.rs` | Dedicated Preferences page and confirmed application-data reset. |
 | `practice_settings.rs` | Persisted timing, view, audio-start, theme, accent, and scale settings. |
-| `track_library.rs` | Track Library record model and persistence. |
+| `track_library.rs` | Track library records, cached search and sort order, and atomic replacement of the library file. |
+| `import_ui.rs` | File picker, drops, worker progress and library actions for audio tracks. |
+| `imports.rs` | Bounded directory and ZIP scanning, matching, validation and chart jobs. |
+| `transcribe.py` | Local ADTOF inference, tempo estimation and channel 10 MIDI output. |
 | `audio_output.rs` | Background output-device discovery, preferred/default route selection, global output gain, and shared Rodio handle ownership. |
 | `click_audio.rs` | Synthesized metronome click playback through rodio. |
 | `backing_audio.rs` | Decoded backing-audio lifecycle, transport controls, seek, volume, and mute. |
@@ -210,7 +219,7 @@ The wizard progresses through `SUPPORTED_COMPONENTS`. All playable components li
 Each accepted component can retain multiple Note aliases. A wizard created with an existing configuration protects its inputs from accidental reuse and preserves skipped baseline components. At completion, the UI builds and validates the configuration, saves it through `MappingStore`, then marks the wizard finished and makes the saved configuration active.
 
 The default wizard order is Crash, Ride, Hi-Hat, Open Hi-Hat, Hi-Hat Pedal, Hi-Hat Pedal Position,
-Snare, Kick, High Tom, Mid Tom, and Low Tom. In shared-note mode, stick zones are learned once at Hi-Hat and the Open Hi-Hat step is skipped; its review uses the same ordered pedal resolver. Playable components detect positive-velocity Note On;
+Snare, Kick, High Tom, Mid Tom, Low Tom, then optional Crash 2 and Ride Bell. In shared-note mode, stick zones are learned once at Hi-Hat and the Open Hi-Hat step is skipped; its review uses the same ordered pedal resolver. Playable components detect positive-velocity Note On;
 Hi-Hat Pedal Position detects CC and accumulates its observed minimum/maximum for calibration.
 
 ```text
@@ -241,6 +250,10 @@ On the actual side, `DrumApp` first updates continuous hi-hat state for CC event
 While the transport is playing and count-in is inactive, the hit is passed to `PracticeSession::record_hit`. Separately, transport advancement calls `advance_to_tick` to finalize misses after their late boundary. Stop/seek reset or reposition matching state; loop wraps finalize/rearm the loop region and retain accumulated results.
 
 At song completion, the session is finalized and converted into one `CompletedPracticeSession`. The durable record contains metadata, individual hit/result records, timing offsets, velocity, overall statistics, and per-drum statistics. Progress and Performance Analysis both read that same history.
+
+The library and both reports share a single `reports::Cache`. A worker reads history and groups sessions by track path. Keep expensive calculations in the worker and draw from the resulting snapshot. Saving a session, resetting data or clicking Refresh discards the snapshot and disconnects any pending result. The next poll starts a new load.
+
+Sheet Music groups sorted notes into chords in a forward pass. The renderer in `notation_ui.rs` borrows the score and draws only visible rows. Keep row height and playhead scrolling calculations in sync when changing staff spacing.
 
 ## 8. Scoring
 
@@ -288,8 +301,7 @@ The painter computes shared label/grid geometry, renders fixed logical-drum lane
 notes. `rhythm_grid` in `midi_file_ui.rs` performs egui painting. Lane and x-position helpers keep
 expected notes and actual unquantized hit times aligned to one time window; the playhead comes from
 `MusicalTransport`. Horizontal geometry reserves a stable label region before converting time to x
-coordinates. Timeline rendering currently performs per-frame preparation and is a known profiling
-candidate, but its architecture is intentionally unchanged for v1.0.
+coordinates. Timeline and Sheet Music use `pass_results()` for overlays. Session totals include every pass.
 
 ## 11. Sheet Music
 
@@ -346,13 +358,19 @@ All application persistence is local TOML; there is no database.
 
 Windows normally places these below the user's application-data `drums` directory. HOME-based fallbacks use `.config/drums` for mappings, sessions, and practice settings. The Track Library currently has Windows-oriented application-data resolution and otherwise falls back to the process working directory. `DRUMS_CONFIG_DIR` overrides mapping storage and `DRUMS_HISTORY_PATH` overrides session history, mainly for tests.
 
-Track records contain source paths. They do not own the referenced files. Backing-audio selection is held in memory and is not part of persisted Track Library data.
+Track records contain source paths. They do not own the referenced files. An optional backing_path links each lesson to its original recording. The live monitor uses a temporary selection. BackingAudio streams playback and scans a bounded waveform on a worker. The shared backing_ui module sends local drum removal to stems.rs, which runs the embedded separate.py helper in an isolated Python environment. Only a matching source path, size and modification time can activate a cached mix.
+
+Import workers use archive entry indices for extracted filenames. Keep archive paths out of filesystem writes. Audio-only entries bypass MIDI scoring. Fast and Balanced use the original mix. Enhanced also runs ADTOF on the difference between the original audio and the cached Demucs backing. The queue captures quality at enqueue time. Each mode has its own MIDI cache. New mixes use lossless FLAC. Playback prepares temporary PCM on a worker for seeking.
+
+Only generated drafts use velocity 46 to signal optional hits. Keep transcribe.py and chart_editor.rs in sync. Practice ignores skipped optional hits. The editor saves separate single-track copies in 4/4. Drafts use the ordinary MIDI parser, notation and scoring paths. To exercise the optional models, set MIDRUMS_TEST_AUDIO to a local test recording and run `cargo test --release -p drums-app audio_chart_round_trip -- --ignored --nocapture`. First use requires a network connection.
+
+On Windows x64, stems/setup.rs uses the Windows copies of curl and tar to download and extract a [standalone CPython build](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215). Update the archive URL and SHA-256 together. Setup checks the digest before extraction, installs binary packages in a staging directory, validates imports and then renames the directory into place. Bump the runtime directory version when changing the interpreter or packages. Keep the model cache separate so runtime updates can reuse it.
 
 Session writes and Track Library writes on import/edit/completion report failures in the status UI.
 Mapping loads/saves are validated. Preferences are saved from user-facing controls, with dedicated
 Preferences edits reporting failures. Practice-settings and Track Library loaders currently return
 defaults/empty data if the file cannot be read or parsed; this recovery behavior can conceal a
-malformed file and is documented as a limitation rather than changed for v1.0.
+malformed file.
 
 ## 14. Settings and Preferences
 
@@ -443,3 +461,50 @@ Also preserve these cross-module invariants:
 - Timeline and Sheet Music are views over the same transport/session, not separate practice engines.
 - Progress and Performance Analysis derive from completed-session history rather than mutable UI state.
 - CPAL enumeration stays on `AudioDeviceRefreshWorker`, never in a UI callback.
+
+## Practice coach
+
+- `drums-core/src/coach.rs` groups scored targets by measure, drum and within-beat position. It uses the song's position map so meter changes are respected.
+- `drums-app/src/coach.rs` handles practice review and tempo changes. History is read on demand in a worker. New sessions record the expected tick. Older sessions use their recorded BPM and expected seconds to estimate positions.
+- `coach_ui.rs` draws visible heatmap rows. Limb assignments are user labels for expected instruments, never inferred from MIDI.
+- `routine_ui.rs` manages the daily list in practice settings. Only a running transport outside count-in consumes the exercise time. The run and tempo streak are transient.
+
+## Reproducing the transcription comparison
+
+After creating an Enhanced chart on Windows, run this from the project root. The benchmark generates test impulses and backing mixes in a temporary directory.
+
+~~~powershell
+$base = Join-Path $env:LOCALAPPDATA 'MI-Drums/demucs-v1'
+$env:TORCH_HOME = Join-Path $base 'torch'
+& "$base/runtime-1/python.exe" -B tools/benchmark_drums.py "$base/adtof-1"
+~~~
+
+Eight benchmark seeds (200–207) produced 820 synthetic reference hits. Each prediction must match one unused reference of the same instrument within 50 ms. All optional notes count. The final column pools hits across the five classes. This tests detection before MIDI serialization and cannot predict accuracy on real songs.
+
+| Mode | Correct | Extra | Missed | Kick F1 | Snare F1 | Tom F1 | Hat F1 | Cymbal F1 | Overall F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fast | 490 | 453 | 330 | 88.95 | 86.69 | 16.74 | 50.42 | 6.98 | 55.59 |
+| Balanced | 684 | 104 | 136 | 89.34 | 90.07 | 70.59 | 81.79 | 93.25 | 85.07 |
+| Enhanced | 682 | 107 | 138 | 89.60 | 90.07 | 69.69 | 81.25 | 92.90 | 84.77 |
+
+Balanced and Enhanced check the pitch of the drum body and the treble in isolated attacks. These checks suppress some false hi-hats and flag possible missing toms as optional. They also use high-frequency decay to distinguish short hi-hats from ringing cymbals. The earlier decay-only version scored 72.66 and 73.04. On six additional clips from the same generator (seeds 400–405, 633 hits), the new version scored 82.86 and 82.69 respectively. These clips informed tuning. Bass notes can resemble toms and a simultaneous snare can mask a hi-hat. Full mixes need separate evaluation.
+
+After tuning, eight new synthetic clips (seeds 500–507, 820 hits) scored 84.53 for Balanced (686 correct, 117 extra, 134 missed) and 84.61 for Enhanced (690 correct, 121 extra, 130 missed). To repeat, append individual seeds to the benchmark command above. These clips share the same synthesis method with the tuning set.
+
+The drumless test divides each output's mean square by its input's mean square, averages those ratios, then subtracts the result from one. Energy dropped by 99.1% for seeds 200–207. This measures attenuation on synthetic drum-only input. Measuring accompaniment damage requires isolated backing references.
+
+## Library changes
+
+LibraryIndex stores row numbers for the current filter and sort order. Route mutations through DrumApp::save_track_library so same-length edits such as a rename invalidate that order. A direct save must invalidate it separately. Reset clears the index as well. Only the visible page is cloned for rendering. MIDI details retain formatted strings and can be refreshed after an external edit.
+
+Track metadata is serialized by reference to a temporary file in the destination directory. The app syncs it before replacing the library. This avoids truncating the previous file if writing fails. The file format stays compatible. Session history has separate persistence and still reads and writes the complete TOML on append.
+
+## Draft rhythm and written repeats
+
+Balanced and Enhanced compare the phase of strong snare peaks at candidate beat periods. The detector needs at least eight peaks spanning twelve seconds. A coherent backbeat can halve or double the tempo estimate. The quiet-hit pass checks local snare evidence near that phase, skips occupied positions and marks its additions optional. It never copies a prior bar into the MIDI. Run the detector tests with the same Python environment as the benchmark.
+
+~~~powershell
+& "$base/runtime-1/python.exe" -B tools/test_transcription.py
+~~~
+
+The notation model keeps the original measure sequence. Its runs are half-open index ranges of consecutive matching written bars. Meter, bar length, note positions, values, instruments, optional markers and tempo changes constrain grouping. Dynamics other than optional markers are not printed. The renderer chooses the active measure inside each run, so feedback and the playback cursor refer to the current pass. Silent runs use a counted rest. Draft-only pickup alignment and visual rounding leave MIDI timestamps and the scoring clock unchanged.

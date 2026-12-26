@@ -1,8 +1,8 @@
 # Contributing to MI Drums
 
 Thank you for helping improve MI Drums. Keep changes focused and describe the user problem they
-solve. For architecture and setup details, read [DEVELOPMENT.md](DEVELOPMENT.md) and
-[ARCHITECTURE.md](ARCHITECTURE.md).
+solve. For architecture and setup details, read [DEVELOPMENT.md](docs/DEVELOPMENT.md) and
+[ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development setup
 

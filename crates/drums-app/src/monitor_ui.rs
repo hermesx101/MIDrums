@@ -46,6 +46,7 @@ pub(crate) fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
         ui.weak(&app.status);
     }
     ui.separator();
+    crate::backing_ui::strip(app, ui);
     ui.heading("Latest event");
     ui.horizontal(|ui| {
         ui.strong("Last played drum");

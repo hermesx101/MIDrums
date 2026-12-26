@@ -193,7 +193,14 @@ pub struct HiHatPedalState {
 pub struct PracticeSession {
     expected: Vec<ExpectedNote>,
     consumed: Vec<bool>,
+    optional: Vec<bool>,
+    /// Earlier notes are finalized. Wrap and seek move this cursor backwards.
+    first_pending: usize,
+    /// Indices in the sorted lesson, excluding unknown notes.
+    playable: Vec<usize>,
     results: Vec<PracticeResult>,
+    pass_start: usize,
+    performance: std::sync::OnceLock<crate::PracticePerformance>,
     config: TimingConfig,
     hi_hat_pedal_state: Option<HiHatPedalState>,
 }
@@ -202,13 +209,33 @@ impl PracticeSession {
     pub fn new(mut expected: Vec<ExpectedNote>, config: TimingConfig) -> Self {
         expected.sort_by_key(|note| note.tick);
         let consumed = vec![false; expected.len()];
+        let playable = expected
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.drum_component.map(|_| i))
+            .collect();
         Self {
+            optional: vec![false; expected.len()],
             expected,
             consumed,
+            first_pending: 0,
+            playable,
             results: Vec::new(),
+            pass_start: 0,
+            performance: Default::default(),
             config,
             hi_hat_pedal_state: None,
         }
+    }
+
+    /// Optional targets can earn a hit but cannot cause a miss or steal a wrong hit.
+    pub fn with_optional_notes(mut self, predicate: impl Fn(&ExpectedNote) -> bool) -> Self {
+        self.optional = self.expected.iter().map(predicate).collect();
+        self
+    }
+
+    pub fn is_optional(&self, index: usize) -> bool {
+        self.optional[index]
     }
 
     pub fn expected(&self) -> &[ExpectedNote] {
@@ -217,6 +244,21 @@ impl PracticeSession {
     pub fn results(&self) -> &[PracticeResult] {
         &self.results
     }
+    /// Feedback for this pass only. Session analysis still uses all results.
+    pub fn pass_results(&self) -> &[PracticeResult] {
+        &self.results[self.pass_start..]
+    }
+
+    pub fn performance(&self) -> &crate::PracticePerformance {
+        self.performance
+            .get_or_init(|| crate::PracticePerformance::from_session(self))
+    }
+
+    fn push_result(&mut self, result: PracticeResult) {
+        self.performance.take();
+        self.results.push(result);
+    }
+
     pub fn hi_hat_pedal_state(&self) -> Option<HiHatPedalState> {
         self.hi_hat_pedal_state
     }
@@ -258,11 +300,21 @@ impl PracticeSession {
         self.consumed.iter().filter(|value| !**value).count()
     }
     pub fn matchable_count(&self) -> usize {
-        self.expected
-            .iter()
-            .filter(|note| note.drum_component.is_some())
-            .count()
+        self.playable.len()
     }
+
+    fn pending_playable(&self) -> impl Iterator<Item = usize> + '_ {
+        let start = self.playable.partition_point(|&i| i < self.first_pending);
+        self.playable[start..]
+            .iter()
+            .copied()
+            .filter(|&i| !self.consumed[i])
+    }
+
+    pub fn all_targets_finalized(&self) -> bool {
+        !self.playable.is_empty() && self.pending_playable().next().is_none()
+    }
+
     pub fn finalized_matchable_count(&self) -> usize {
         self.expected
             .iter()
@@ -296,12 +348,8 @@ impl PracticeSession {
         tick: u64,
         transport: &MusicalTransport,
     ) -> Option<PracticeTarget> {
-        let (first_index, first) = self
-            .expected
-            .iter()
-            .enumerate()
-            .find(|(index, note)| !self.consumed[*index] && note.drum_component.is_some())?;
-        self.target_from(first_index, first, tick, transport)
+        let index = self.pending_playable().next()?;
+        self.target_from(index, &self.expected[index], tick, transport)
     }
     pub fn next_target_after(
         &self,
@@ -329,17 +377,13 @@ impl PracticeSession {
             .expected
             .iter()
             .enumerate()
-            .filter(|(index, note)| {
-                !self.consumed[*index] && note.drum_component.is_some() && note.tick == target_tick
-            })
+            .skip(self.expected.partition_point(|n| n.tick < target_tick))
+            .take_while(|(_, n)| n.tick == target_tick)
+            .filter(|(index, note)| !self.consumed[*index] && note.drum_component.is_some())
             .collect();
         let time_until_seconds = transport.effective_seconds_at_tick(target_tick)
             - transport.effective_seconds_at_tick(tick);
-        let ordinal_start = self.expected[..first_index]
-            .iter()
-            .filter(|note| note.drum_component.is_some())
-            .count()
-            + 1;
+        let ordinal_start = self.playable.partition_point(|&i| i < first_index) + 1;
         let group_len = grouped.len();
         Some(PracticeTarget {
             expected_indices: grouped.iter().map(|(index, _)| *index).collect(),
@@ -365,41 +409,71 @@ impl PracticeSession {
         actual: ActualHit,
         transport: &MusicalTransport,
     ) -> &PracticeResult {
+        self.record_hit_before(actual, transport, None)
+    }
+
+    /// Exclude the next bar's downbeat even when its early window crosses the loop edge.
+    pub fn record_hit_before(
+        &mut self,
+        actual: ActualHit,
+        transport: &MusicalTransport,
+        end_tick: Option<u64>,
+    ) -> &PracticeResult {
         let window_micros = self.config.match_window.as_micros() as i64;
-        let mut candidates: Vec<(usize, bool, i64, u64)> = self
+        let difference = |note: &ExpectedNote| {
+            timing_difference_micros(note.tick, actual.transport_tick, transport)
+        };
+        let first = self
+            .expected
+            .partition_point(|note| difference(note) > window_micros);
+        let candidate = self
             .expected
             .iter()
             .enumerate()
-            .filter(|(index, expected)| !self.consumed[*index] && expected.drum_component.is_some())
-            .filter_map(|(index, expected)| {
-                let difference =
-                    timing_difference_micros(expected.tick, actual.transport_tick, transport);
-                (difference.abs() <= window_micros).then_some((
-                    index,
-                    expected.drum_component != actual.drum_component,
-                    difference.abs(),
-                    expected.tick,
-                ))
+            .skip(first)
+            .take_while(|(_, note)| end_tick.is_none_or(|end| note.tick < end))
+            .map(|(index, note)| (index, note, difference(note)))
+            .take_while(|(_, _, delta)| *delta >= -window_micros)
+            .filter(|(index, note, _)| !self.consumed[*index] && note.drum_component.is_some())
+            .filter(|(index, note, _)| {
+                !self.optional[*index] || note.drum_component == actual.drum_component
             })
-            .collect();
-        candidates.sort_by(|left, right| {
-            let (left_index, left_wrong, left_distance, left_tick) = *left;
-            let (right_index, right_wrong, right_distance, right_tick) = *right;
-            (left_wrong, left_distance, left_tick)
-                .cmp(&(right_wrong, right_distance, right_tick))
-                // For an all-wrong simultaneous group, resolve the later stable
-                // target first. This preserves an earlier same-component target
-                // for a following valid hit while still consuming only one event.
-                .then_with(|| {
-                    if left_wrong {
-                        right_index.cmp(&left_index)
-                    } else {
-                        left_index.cmp(&right_index)
-                    }
-                })
-        });
+            .map(|(index, note, delta)| {
+                (
+                    index,
+                    note.drum_component != actual.drum_component,
+                    delta.abs(),
+                    note.tick,
+                )
+            })
+            .min_by(|left, right| {
+                let (left_index, left_wrong, left_distance, left_tick) = *left;
+                let (right_index, right_wrong, right_distance, right_tick) = *right;
+                (
+                    left_wrong,
+                    self.optional[left_index],
+                    left_distance,
+                    left_tick,
+                )
+                    .cmp(&(
+                        right_wrong,
+                        self.optional[right_index],
+                        right_distance,
+                        right_tick,
+                    ))
+                    // For an all-wrong simultaneous group, resolve the later stable
+                    // target first. This preserves an earlier same-component target
+                    // for a following valid hit while still consuming only one event.
+                    .then_with(|| {
+                        if left_wrong {
+                            right_index.cmp(&left_index)
+                        } else {
+                            left_index.cmp(&right_index)
+                        }
+                    })
+            });
 
-        let result = if let Some((index, _, _, _)) = candidates.first().copied() {
+        let result = if let Some((index, _, _, _)) = candidate {
             let expected = self.expected[index].clone();
             let kind = if expected.drum_component == actual.drum_component {
                 PracticeResultKind::CorrectHit
@@ -437,65 +511,60 @@ impl PracticeSession {
                 timing_judgment: None,
             }
         };
-        self.results.push(result);
+        self.push_result(result);
         self.results.last().unwrap()
     }
 
     /// Finalizes events only after the late edge of their matching window.
-    /// Unknown expected notes are preserved as `Ignored`, since Phase 4A has
-    /// no safe component with which to match them.
+    /// Ignore unmapped notes because they have no playable target.
     pub fn advance_to_tick(&mut self, tick: u64, transport: &MusicalTransport) {
         let now = transport.effective_seconds_at_tick(tick);
         let window = self.config.match_window.as_secs_f64();
-        for index in 0..self.expected.len() {
-            if self.consumed[index] {
-                continue;
+        while self.first_pending < self.expected.len() {
+            let index = self.first_pending;
+            if !self.consumed[index] {
+                if now <= transport.effective_seconds_at_tick(self.expected[index].tick) + window {
+                    break;
+                }
+                self.finalize_unplayed(index);
             }
-            let expected_time = transport.effective_seconds_at_tick(self.expected[index].tick);
-            if now > expected_time + window {
-                self.consumed[index] = true;
-                self.results.push(PracticeResult {
-                    kind: if self.expected[index].drum_component.is_some() {
-                        PracticeResultKind::Missed
-                    } else {
-                        PracticeResultKind::Ignored
-                    },
-                    expected: Some(self.expected[index].clone()),
-                    actual: None,
-                    timing_difference_ticks: None,
-                    timing_difference_micros: None,
-                    timing_judgment: None,
-                });
-            }
+            self.first_pending += 1;
         }
+    }
+
+    fn finalize_unplayed(&mut self, index: usize) {
+        self.consumed[index] = true;
+        let note = self.expected[index].clone();
+        self.push_result(PracticeResult {
+            kind: if note.drum_component.is_some() && !self.optional[index] {
+                PracticeResultKind::Missed
+            } else {
+                PracticeResultKind::Ignored
+            },
+            expected: Some(note),
+            actual: None,
+            timing_difference_ticks: None,
+            timing_difference_micros: None,
+            timing_judgment: None,
+        });
     }
 
     pub fn finish(&mut self) {
-        for index in 0..self.expected.len() {
-            if self.consumed[index] {
-                continue;
+        for index in self.first_pending..self.expected.len() {
+            if !self.consumed[index] {
+                self.finalize_unplayed(index);
             }
-            self.consumed[index] = true;
-            self.results.push(PracticeResult {
-                kind: if self.expected[index].drum_component.is_some() {
-                    PracticeResultKind::Missed
-                } else {
-                    PracticeResultKind::Ignored
-                },
-                expected: Some(self.expected[index].clone()),
-                actual: None,
-                timing_difference_ticks: None,
-                timing_difference_micros: None,
-                timing_judgment: None,
-            });
         }
+        self.first_pending = self.expected.len();
     }
 
-    /// Used for stop-to-beginning and arbitrary seek. Phase 4A intentionally
-    /// invalidates all matching history rather than preserving partial scoring.
+    /// Stopping or seeking starts a fresh scoring pass.
     pub fn reset(&mut self) {
         self.consumed.fill(false);
+        self.first_pending = 0;
         self.results.clear();
+        self.pass_start = 0;
+        self.performance.take();
     }
     pub fn on_seek(&mut self) {
         self.reset();
@@ -504,36 +573,36 @@ impl PracticeSession {
         self.reset();
         let now = transport.effective_seconds_at_tick(tick);
         let window = self.config.match_window.as_secs_f64();
-        for (index, expected) in self.expected.iter().enumerate() {
-            if now > transport.effective_seconds_at_tick(expected.tick) + window {
-                self.consumed[index] = true;
-            }
-        }
+        self.first_pending = self
+            .expected
+            .partition_point(|n| now > transport.effective_seconds_at_tick(n.tick) + window);
+        self.consumed[..self.first_pending].fill(true);
+    }
+
+    /// Starts a focused exercise exactly at the bar boundary, excluding earlier targets
+    /// even when they fall inside the normal matching tolerance.
+    pub fn start_at_bar(&mut self, tick: u64) {
+        self.reset();
+        self.first_pending = self.expected.partition_point(|n| n.tick < tick);
+        self.consumed[..self.first_pending].fill(true);
     }
 
     /// Finalizes pending targets, then rearms only the expected events in a
     /// repeated half-open loop region. Previous results remain intact so
     /// performance accumulates per encounter.
-    pub fn on_loop_wrap(&mut self, start_tick: u64, end_tick: u64) {
-        for (index, expected) in self.expected.iter().enumerate() {
-            if expected.tick >= start_tick && expected.tick < end_tick {
-                if !self.consumed[index] {
-                    self.results.push(PracticeResult {
-                        kind: if expected.drum_component.is_some() {
-                            PracticeResultKind::Missed
-                        } else {
-                            PracticeResultKind::Ignored
-                        },
-                        expected: Some(expected.clone()),
-                        actual: None,
-                        timing_difference_ticks: None,
-                        timing_difference_micros: None,
-                        timing_judgment: None,
-                    });
-                }
-                self.consumed[index] = false;
+    pub fn on_loop_wrap(&mut self, start_tick: u64, end_tick: u64) -> &[PracticeResult] {
+        let first = self.expected.partition_point(|n| n.tick < start_tick);
+        let end = self.expected.partition_point(|n| n.tick < end_tick);
+        for index in first..end {
+            if !self.consumed[index] {
+                self.finalize_unplayed(index);
             }
+            self.consumed[index] = false;
         }
+        self.first_pending = self.first_pending.min(first);
+        let previous = self.pass_start;
+        self.pass_start = self.results.len();
+        &self.results[previous..]
     }
     pub fn on_stop(&mut self) {
         self.reset();
@@ -606,6 +675,28 @@ mod tests {
     }
     fn session(notes: Vec<ExpectedNote>) -> PracticeSession {
         PracticeSession::new(notes, MatchingConfig::default())
+    }
+
+    #[test]
+    fn optional_notes_are_never_misses_or_wrong_drum_targets() {
+        let mut s =
+            session(vec![expected(Some(DrumComponent::Kick), 960)]).with_optional_notes(|_| true);
+        assert_eq!(
+            s.record_hit(actual(Some(DrumComponent::Snare), 960), &transport())
+                .kind,
+            PracticeResultKind::Ignored
+        );
+        s.finish();
+        assert!(s
+            .results()
+            .iter()
+            .all(|r| r.kind == PracticeResultKind::Ignored));
+        s.reset();
+        assert_eq!(
+            s.record_hit(actual(Some(DrumComponent::Kick), 960), &transport())
+                .kind,
+            PracticeResultKind::CorrectHit
+        );
     }
 
     #[test]
@@ -1166,6 +1257,88 @@ mod tests {
             Some(DrumComponent::Snare)
         );
         assert_eq!(s.pending_count(), 1);
+    }
+
+    #[test]
+    fn pending_cursor_tracks_unknown_notes_seeks_and_wraps() {
+        let t = transport();
+        let mut s = session(vec![
+            expected(None, 0),
+            expected(Some(DrumComponent::Kick), 960),
+            expected(Some(DrumComponent::Snare), 1920),
+        ]);
+        s.finish();
+        assert!(s.all_targets_finalized());
+        s.on_loop_wrap(960, 1920);
+        assert_eq!(s.current_target(960, &t).unwrap().ordinal_start, 1);
+        s.advance_to_tick(1800, &t);
+        assert!(s.all_targets_finalized());
+        s.on_seek_to_tick(1920, &t);
+        assert_eq!(s.current_target(1920, &t).unwrap().ordinal_start, 2);
+        s.reset();
+        assert!(!s.all_targets_finalized());
+        assert_eq!(s.pending_count(), 3);
+    }
+
+    #[test]
+    fn bar_practice_excludes_preceding_notes_and_returns_only_the_finished_pass() {
+        let t = transport();
+        let mut s = session(vec![
+            expected(Some(DrumComponent::Kick), 950),
+            expected(Some(DrumComponent::Kick), 960),
+        ]);
+        s.start_at_bar(960);
+        s.record_hit(actual(Some(DrumComponent::Kick), 960), &t);
+        let first = s.on_loop_wrap(960, 1920);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].kind, PracticeResultKind::CorrectHit);
+        let second = s.on_loop_wrap(960, 1920);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].kind, PracticeResultKind::Missed);
+        assert_eq!(s.results().len(), 2);
+    }
+
+    #[test]
+    fn loop_end_and_wrong_cymbal_are_scored_independently() {
+        let t = transport();
+        for (base, split) in [
+            (DrumComponent::Crash, DrumComponent::Crash2),
+            (DrumComponent::Ride, DrumComponent::RideBell),
+        ] {
+            let mut s = session(vec![expected(Some(split), 900), expected(Some(base), 960)]);
+            assert_eq!(
+                s.record_hit_before(actual(Some(base), 959), &t, Some(960))
+                    .kind,
+                PracticeResultKind::WrongDrum
+            );
+            s.on_loop_wrap(900, 960);
+            assert_eq!(
+                s.record_hit(actual(Some(split), 900), &t).kind,
+                PracticeResultKind::CorrectHit
+            );
+            assert_eq!(s.pending_count(), 1);
+        }
+    }
+
+    #[test]
+    fn pass_feedback_resets_after_misses_extras_and_repeated_wraps() {
+        let t = transport();
+        let mut s = session(vec![expected(Some(DrumComponent::Kick), 960)]);
+        s.record_hit(actual(Some(DrumComponent::Ride), 50), &t);
+        assert_eq!(s.performance().ignored_extra_hits, 1);
+        s.on_loop_wrap(900, 1100);
+        assert!(s.pass_results().is_empty());
+        assert_eq!(s.performance().missed, 1);
+        for _ in 0..300 {
+            s.record_hit(actual(Some(DrumComponent::Kick), 960), &t);
+            assert_eq!(s.pass_results().len(), 1);
+            s.on_loop_wrap(900, 1100);
+            assert!(s.pass_results().is_empty());
+        }
+        assert_eq!(s.performance().correct_hits, 300);
+        s.on_seek_to_tick(900, &t);
+        assert!(s.pass_results().is_empty());
+        assert_eq!(s.performance().finalized_expected, 0);
     }
 
     #[test]

@@ -57,10 +57,15 @@ pub struct DrumNotationScore {
     pub grid_ticks: u64,
     pub measures: Vec<NotationMeasure>,
     pub tempos: Vec<NotationTempo>,
+    /// Ranges of interchangeable written bars. The transport always uses the full score.
+    pub runs: Vec<std::ops::Range<usize>>,
 }
 
 impl DrumNotationScore {
     pub fn from_midi(file: &MidiFile, track_index: usize) -> Option<Self> {
+        Self::from_track(file, track_index, false)
+    }
+    pub fn from_track(file: &MidiFile, track_index: usize, draft: bool) -> Option<Self> {
         let MidiTiming::TicksPerQuarter(_) = file.timing else {
             return None;
         };
@@ -81,11 +86,15 @@ impl DrumNotationScore {
                 })
             })
             .collect::<Vec<_>>();
-        Self::from_expected_notes(file, &expected)
+        Self::build(file, &expected, draft)
     }
     /// Builds notation from the same normalized events consumed by Practice.
     /// Hardware MIDI mapping and source parsing remain outside the notation layer.
     pub fn from_expected_notes(file: &MidiFile, expected: &[ExpectedNote]) -> Option<Self> {
+        Self::build(file, expected, false)
+    }
+
+    pub fn build(file: &MidiFile, expected: &[ExpectedNote], draft: bool) -> Option<Self> {
         let MidiTiming::TicksPerQuarter(tpq) = file.timing else {
             return None;
         };
@@ -97,41 +106,81 @@ impl DrumNotationScore {
                         note.tick,
                         NotationDrumNote {
                             component,
-                            velocity: note.velocity,
+                            velocity: if draft && note.velocity == 46 {
+                                0
+                            } else {
+                                note.velocity
+                            },
                         },
                     )
                 })
             })
             .collect::<Vec<_>>();
         notes.sort_by_key(|(tick, _)| *tick);
-        let grid_ticks = choose_grid(
-            tpq as u64,
-            &notes.iter().map(|(tick, _)| *tick).collect::<Vec<_>>(),
-        );
+        // An audio file can start before its first downbeat. Only offset the
+        // written grid when the rest of a generated part supports that pickup.
+        let quarter = u64::from(tpq);
+        let origin = if draft && notes.len() >= 12 && file.time_signature_events.len() <= 1 {
+            pickup_ticks(&notes, quarter)
+        } else {
+            0
+        };
+        let ticks = notes
+            .iter()
+            .map(|(tick, _)| tick - origin)
+            .collect::<Vec<_>>();
+        let grid_ticks = if draft && origin > 0 {
+            // A handful of late strikes should not force thirty-second rests throughout a draft.
+            let eighth = (quarter / 2).max(1);
+            let aligned = ticks
+                .iter()
+                .filter(|&&t| t.abs_diff(quantize(t, eighth)) <= quarter / 10)
+                .count();
+            let fast = ticks.windows(2).any(|w| {
+                let gap = w[1] - w[0];
+                gap > quarter / 12 && gap < quarter * 3 / 8
+            });
+            if !fast && aligned * 100 >= ticks.len() * 97 {
+                eighth
+            } else {
+                choose_grid(quarter, &ticks).max((quarter / 4).max(1))
+            }
+        } else {
+            choose_grid(quarter, &ticks)
+        };
+        let duration = file.duration_ticks.saturating_sub(origin);
         let position_map = MusicalPositionMap::new(file.timing, &file.time_signature_events);
         let final_measure = position_map
-            .position_at_tick(file.duration_ticks.saturating_sub(1))
+            .position_at_tick(duration.saturating_sub(1))
             .measure
             .max(1);
         let mut measures = Vec::new();
+        // Quantization preserves tick order, so each note is visited once across all bars.
+        let mut notes = notes.into_iter().peekable();
         for number in 1..=final_measure {
-            let start = position_map.tick_at_measure(number, file.duration_ticks);
-            let mut end = position_map.tick_at_measure(number + 1, file.duration_ticks);
+            let start = position_map.tick_at_measure(number, duration);
+            let mut end = position_map.tick_at_measure(number + 1, duration);
             if end <= start {
-                end = file.duration_ticks.max(start + grid_ticks);
+                end = duration.max(start + grid_ticks);
             }
             let (numerator, denominator) = position_map.time_signature_at_tick(start);
+            let start = start + origin;
+            let end = end + origin;
             let mut slots = Vec::new();
             let mut tick = start;
             while tick < end {
                 let next = (tick + grid_ticks).min(end);
-                let center = tick;
-                let mut chord = notes
-                    .iter()
-                    .filter(|(raw, _)| quantize(*raw, grid_ticks) == center)
-                    .map(|(_, note)| note.clone())
-                    .collect::<Vec<_>>();
-                chord.sort_by_key(|note| note.component);
+                let mut chord = Vec::new();
+                // Round locally so a meter change cannot drop off-grid notes.
+                // Keep the final attack even if its rounded time is past EOF.
+                while let Some((_, note)) = notes.next_if(|(onset, _)| {
+                    *onset < end
+                        && (quantize(onset.saturating_sub(start), grid_ticks) <= tick - start
+                            || (next == end && number == final_measure))
+                }) {
+                    chord.push(note);
+                }
+                chord.sort_by_key(|note| (note.component, note.velocity == 0));
                 chord.dedup_by_key(|note| note.component);
                 slots.push(NotationSlot {
                     tick,
@@ -151,7 +200,8 @@ impl DrumNotationScore {
                 slots,
             });
         }
-        Some(Self {
+        let mut score = Self {
+            runs: Vec::new(),
             title: file.filename.clone(),
             ticks_per_quarter: tpq,
             grid_ticks,
@@ -164,11 +214,79 @@ impl DrumNotationScore {
                     bpm: t.bpm(),
                 })
                 .collect(),
-        })
+        };
+        score.runs = score.written_runs();
+        Some(score)
     }
+
+    fn written_runs(&self) -> Vec<std::ops::Range<usize>> {
+        let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+        for (i, m) in self.measures.iter().enumerate() {
+            if let Some(run) = runs.last_mut() {
+                let prev = &self.measures[i - 1];
+                let start = self.tempos.partition_point(|t| t.tick <= prev.start_tick);
+                let changes = self.tempos.get(start).is_some_and(|t| t.tick < m.end_tick);
+                if !changes && same_bar(prev, m) {
+                    run.end += 1;
+                    continue;
+                }
+            }
+            runs.push(i..i + 1);
+        }
+        runs
+    }
+
     pub fn initial_bpm(&self) -> f64 {
         self.tempos.first().map(|t| t.bpm).unwrap_or(120.0)
     }
+}
+
+/// Find a consistent eighth-note phase even when the drums start after a long intro.
+fn pickup_ticks(notes: &[(u64, NotationDrumNote)], quarter: u64) -> u64 {
+    let eighth = (quarter / 2).max(1);
+    let first = notes[0].0;
+    if first < quarter
+        && notes[0].1.component == DrumComponent::Kick
+        && notes
+            .iter()
+            .filter(|(t, _)| (t - first).abs_diff(quantize(t - first, eighth)) <= quarter / 16)
+            .count()
+            * 5
+            >= notes.len() * 4
+    {
+        return first;
+    }
+    let unit = std::f64::consts::TAU / eighth as f64;
+    let (mut sin, mut cos) = (0., 0.);
+    for (tick, _) in notes {
+        let angle = (tick % eighth) as f64 * unit;
+        sin += angle.sin();
+        cos += angle.cos();
+    }
+    if sin.hypot(cos) < 0.80 * notes.len() as f64 {
+        return 0;
+    }
+    let phase = (sin.atan2(cos).rem_euclid(std::f64::consts::TAU) / unit).round() as u64;
+    if phase > first || phase.min(eighth.saturating_sub(phase)) < quarter / 24 {
+        0
+    } else {
+        phase
+    }
+}
+
+fn same_bar(a: &NotationMeasure, b: &NotationMeasure) -> bool {
+    (a.numerator, a.denominator, a.end_tick - a.start_tick)
+        == (b.numerator, b.denominator, b.end_tick - b.start_tick)
+        && a.slots.len() == b.slots.len()
+        && a.slots.iter().zip(&b.slots).all(|(x, y)| {
+            x.offset_ticks == y.offset_ticks
+                && x.value == y.value
+                && x.notes.len() == y.notes.len()
+                && x.notes.iter().zip(&y.notes).all(|(left, right)| {
+                    left.component == right.component
+                        && (left.velocity == 0) == (right.velocity == 0)
+                })
+        })
 }
 
 fn notation_component(note: u8) -> Option<DrumComponent> {
@@ -181,8 +299,10 @@ fn notation_component(note: u8) -> Option<DrumComponent> {
         42 => Some(DrumComponent::HiHat),
         44 => Some(DrumComponent::HiHatPedal),
         46 => Some(DrumComponent::HiHatOpen),
-        49 | 52 | 55 | 57 => Some(DrumComponent::Crash),
-        51 | 53 | 56 | 59 => Some(DrumComponent::Ride),
+        49 | 52 | 55 => Some(DrumComponent::Crash),
+        57 => Some(DrumComponent::Crash2),
+        51 | 56 | 59 => Some(DrumComponent::Ride),
+        53 => Some(DrumComponent::RideBell),
         _ => None,
     }
 }
@@ -226,8 +346,28 @@ fn compress_rests(slots: Vec<NotationSlot>, tpq: u64, measure_end: u64) -> Vec<N
     let mut i = 0;
     while i < slots.len() {
         if !slots[i].is_rest() {
-            out.push(slots[i].clone());
+            // Sustain a percussion chord to the next division of this beat.
+            // This avoids printing a string of tiny rests after every attack.
+            let start = i;
+            let offset = slots[i].offset_ticks;
+            let beat_end = slots[i].tick + tpq - offset % tpq;
             i += 1;
+            while i < slots.len() && slots[i].is_rest() && slots[i].tick < beat_end {
+                i += 1;
+            }
+            // A beat can span eight grid cells. Leave any unrepresentable
+            // remainder as a rest instead of rounding the written duration.
+            while i > start + 1 {
+                let gap = slots.get(i).map_or(measure_end, |s| s.tick) - slots[start].tick;
+                if matches!(gap * 8 / tpq, 1 | 2 | 4 | 6 | 8) {
+                    break;
+                }
+                i -= 1;
+            }
+            let mut slot = slots[start].clone();
+            let end = slots.get(i).map_or(measure_end, |s| s.tick);
+            slot.value = value_for_ticks(end - slot.tick, tpq);
+            out.push(slot);
             continue;
         }
         let start = i;
@@ -315,6 +455,16 @@ mod tests {
         }
     }
     #[test]
+    fn standalone_sheet_preserves_distinct_cymbals_in_a_chord() {
+        let midi = file(&[(0, 49), (0, 57), (0, 51), (0, 53)]);
+        let score = DrumNotationScore::from_midi(&midi, 0).unwrap();
+        let chord = &score.measures[0].slots[0].notes;
+        assert_eq!(chord.len(), 4);
+        assert!(chord.iter().any(|n| n.component == DrumComponent::Crash2));
+        assert!(chord.iter().any(|n| n.component == DrumComponent::RideBell));
+    }
+
+    #[test]
     fn simultaneous_drums_form_one_chord() {
         let s = DrumNotationScore::from_midi(&file(&[(0, 36), (0, 42), (480, 38)]), 0).unwrap();
         assert_eq!(s.measures[0].slots[0].notes.len(), 2);
@@ -389,6 +539,58 @@ mod tests {
         assert_eq!(
             score.measures[0].slots[0].notes[0].component,
             DrumComponent::Kick
+        );
+    }
+
+    #[test]
+    fn repeat_ranges_preserve_playback_and_stop_at_changes() {
+        let mut f = file(&[(0, 36), (1920, 36), (3840, 36), (5760, 38)]);
+        f.duration_ticks = 7680;
+        let score = DrumNotationScore::from_midi(&f, 0).unwrap();
+        assert_eq!(score.runs, [0..3, 3..4]);
+        assert_eq!(score.measures.len(), 4);
+        let mut change = f.tempo_events[0].clone();
+        change.tick = 3840;
+        f.tempo_events.push(change);
+        assert_eq!(
+            DrumNotationScore::from_midi(&f, 0).unwrap().runs,
+            [0..2, 2..3, 3..4]
+        );
+    }
+
+    #[test]
+    fn generated_pickup_and_optional_velocity_are_display_only() {
+        let mut f = file(&(0..12).map(|n| (155 + n * 480, 36)).collect::<Vec<_>>());
+        f.duration_ticks = 5915;
+        f.tracks[0].notes[0].velocity = 46;
+        let score = DrumNotationScore::from_track(&f, 0, true).unwrap();
+        assert_eq!(score.measures[0].start_tick, 155);
+        assert_eq!(score.measures[0].slots[0].notes[0].velocity, 0);
+        assert_eq!(score.runs, [0..1, 1..3]);
+        let original = DrumNotationScore::from_midi(&f, 0).unwrap();
+        assert_eq!(original.measures[0].start_tick, 0);
+        assert_eq!(
+            original.measures[0]
+                .slots
+                .iter()
+                .find(|s| !s.is_rest())
+                .unwrap()
+                .notes[0]
+                .velocity,
+            46
+        );
+    }
+
+    #[test]
+    fn sparse_eighths_have_readable_quarters_and_keep_the_final_attack() {
+        let f = file(&[(0, 36), (480, 38), (720, 36), (1919, 49)]);
+        let score = DrumNotationScore::from_midi(&f, 0).unwrap();
+        let slots = &score.measures[0].slots;
+        assert_eq!(slots[0].value, RhythmicValue::Quarter);
+        assert_eq!(slots[1].value, RhythmicValue::Eighth);
+        assert_eq!(
+            slots.last().unwrap().notes[0].component,
+            DrumComponent::Crash
         );
     }
 }

@@ -734,7 +734,7 @@ mod tests {
     fn completing_setup_builds_configuration() {
         // Notes chosen per component; deliberately NOT the typical GM layout to
         // prove the wizard learns whatever the device sends.
-        let numbers = [49u8, 51, 42, 46, 44, 4, 38, 36, 48, 47, 45];
+        let numbers = [49u8, 51, 42, 46, 44, 4, 38, 36, 48, 47, 45, 57, 53];
         let mut w = SetupWizard::new();
         w.start();
 
@@ -924,6 +924,8 @@ mod tests {
                 DrumComponent::HiTom,
                 DrumComponent::MidTom,
                 DrumComponent::LowTom,
+                DrumComponent::Crash2,
+                DrumComponent::RideBell,
             ]
         );
     }

@@ -32,6 +32,7 @@ impl ThemePreference {
 #[serde(rename_all = "snake_case")]
 pub enum AccentColour {
     #[default]
+    Apricot,
     Blue,
     Teal,
     Purple,
@@ -41,6 +42,7 @@ pub enum AccentColour {
 impl AccentColour {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Apricot => "Apricot",
             Self::Blue => "Blue",
             Self::Teal => "Teal",
             Self::Purple => "Purple",
@@ -50,6 +52,7 @@ impl AccentColour {
 
     pub fn rgb(self) -> (u8, u8, u8) {
         match self {
+            Self::Apricot => (255, 184, 105),
             Self::Blue => (90, 175, 230),
             Self::Teal => (64, 184, 166),
             Self::Purple => (148, 112, 210),
@@ -86,6 +89,24 @@ impl UiScale {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    Fast,
+    #[default]
+    Balanced,
+    Enhanced,
+}
+
+impl Quality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::Balanced => "Balanced",
+            Self::Enhanced => "Enhanced",
+        }
+    }
+}
+
 /// Complete persisted preference schema for MI Drums.
 ///
 /// Timing offsets change timestamp/audio alignment, not the practice matching
@@ -105,6 +126,9 @@ pub struct PracticeSettings {
     pub theme: ThemePreference,
     pub accent_colour: AccentColour,
     pub ui_scale: UiScale,
+    pub show_next: bool,
+    pub quality: Quality,
+    pub practice_plan: crate::coach::Plan,
 }
 impl Default for PracticeSettings {
     fn default() -> Self {
@@ -119,8 +143,11 @@ impl Default for PracticeSettings {
             output_volume: 1.0,
             output_muted: false,
             theme: ThemePreference::Dark,
-            accent_colour: AccentColour::Blue,
+            accent_colour: AccentColour::Apricot,
             ui_scale: UiScale::Normal,
+            show_next: true,
+            quality: Quality::default(),
+            practice_plan: Default::default(),
         }
     }
 }
@@ -192,7 +219,7 @@ mod tests {
         assert_eq!(s.output_volume, 1.0);
         assert!(!s.output_muted);
         assert_eq!(s.theme, ThemePreference::Dark);
-        assert_eq!(s.accent_colour, AccentColour::Blue);
+        assert_eq!(s.accent_colour, AccentColour::Apricot);
         assert_eq!(s.ui_scale, UiScale::Normal);
     }
     #[test]
@@ -205,8 +232,30 @@ mod tests {
         assert_eq!(s.output_volume, 1.0);
         assert!(!s.output_muted);
         assert_eq!(s.theme, ThemePreference::Dark);
-        assert_eq!(s.accent_colour, AccentColour::Blue);
+        assert_eq!(s.accent_colour, AccentColour::Apricot);
         assert_eq!(s.ui_scale, UiScale::Normal);
+    }
+
+    #[test]
+    fn next_hit_is_optional_and_visible_for_older_profiles() {
+        let mut settings: PracticeSettings = toml::from_str("").unwrap();
+        assert!(settings.show_next);
+        settings.show_next = false;
+        let saved = toml::to_string(&settings).unwrap();
+        assert!(
+            !toml::from_str::<PracticeSettings>(&saved)
+                .unwrap()
+                .show_next
+        );
+    }
+
+    #[test]
+    fn saved_colours_survive_the_new_default() {
+        let previous: PracticeSettings = toml::from_str("accent_colour = 'blue'").unwrap();
+        assert_eq!(previous.accent_colour, AccentColour::Blue);
+        let default = PracticeSettings::default();
+        let saved = toml::to_string(&default).unwrap();
+        assert_eq!(toml::from_str::<PracticeSettings>(&saved).unwrap(), default);
     }
 
     #[test]

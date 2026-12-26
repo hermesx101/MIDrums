@@ -333,7 +333,15 @@ fn lesson_component(note: u8, mapping: Option<&DrumKitConfiguration>) -> Option<
             _ => {}
         }
     }
-    general_midi_component(note)
+    // Hardware numbers are arbitrary. Only split GM roles learned on this kit.
+    let split = match note {
+        57 => Some(DrumComponent::Crash2),
+        53 => Some(DrumComponent::RideBell),
+        _ => None,
+    };
+    split
+        .filter(|role| mapping.is_some_and(|kit| kit.supports_component(*role)))
+        .or_else(|| general_midi_component(note))
 }
 
 /// Interprets the common General MIDI percussion notes supported by MI Drums.
@@ -520,6 +528,27 @@ mod tests {
         assert_eq!(general_midi_component(48), Some(DrumComponent::HiTom));
         assert_eq!(general_midi_component(12), None);
     }
+    #[test]
+    fn cymbal_roles_split_independently_with_nonstandard_hardware_notes() {
+        use DrumComponent::{Crash, Crash2, Ride, RideBell};
+        let mut kit = DrumKitConfiguration::new("Split kit");
+        for (note, base, split, hardware) in [(57, Crash, Crash2, 27), (53, Ride, RideBell, 29)] {
+            assert_eq!(lesson_component(note, Some(&kit)), Some(base));
+            kit.set(DrumMapping {
+                component: split,
+                midi_note: hardware,
+                channel: 10,
+                event_kind: Default::default(),
+                articulation: None,
+                cc_range: None,
+            });
+            assert_eq!(lesson_component(note, Some(&kit)), Some(split));
+            assert_eq!(split.as_str().parse::<DrumComponent>(), Ok(split));
+        }
+        assert_eq!(lesson_component(49, Some(&kit)), Some(Crash));
+        assert_eq!(lesson_component(51, Some(&kit)), Some(Ride));
+    }
+
     #[test]
     fn unknown_notes_are_preserved_without_guessing_or_using_hardware_notes() {
         let mut track = vec![0, 0x99, 12, 100, 0, 0x99, 36, 110];

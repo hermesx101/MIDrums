@@ -20,6 +20,9 @@ pub struct PracticeHitRecord {
     pub input_timestamp_micros: Option<u64>,
     pub expected_drum: Option<DrumComponent>,
     pub actual_drum: Option<DrumComponent>,
+    /// Musical position survives tempo changes. Older histories only store seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tick: Option<u64>,
     pub expected_time_seconds: Option<f64>,
     pub actual_time_seconds: Option<f64>,
     /// Actual minus expected: negative is early and positive is late.
@@ -123,6 +126,10 @@ impl CompletedPracticeSession {
                         .as_ref()
                         .and_then(|note| note.drum_component),
                     actual_drum: result.actual.as_ref().and_then(|hit| hit.drum_component),
+                    target_tick: result
+                        .expected
+                        .as_ref()
+                        .and_then(|n| n.drum_component.map(|_| n.tick)),
                     expected_time_seconds,
                     actual_time_seconds: result.actual.as_ref().map(|hit| hit.elapsed_seconds),
                     timing_offset_ms: result
@@ -310,6 +317,7 @@ struct SessionFile {
 ///
 /// Appends preserve earlier sessions. Progress and Performance Analysis query
 /// this store rather than maintaining independent result histories.
+#[derive(Clone)]
 pub struct PracticeSessionStore {
     path: PathBuf,
 }

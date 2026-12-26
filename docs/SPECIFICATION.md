@@ -64,7 +64,9 @@ Velocity or CC value is transient input data and is not part of the identity.
 
 Each mapping resolves one physical identity to a logical `DrumComponent`. Several physical inputs may resolve to the same logical drum, allowing aliases such as multiple ride zones or alternate snare notes. One physical input cannot belong to two logical drums; reassignment must be explicit.
 
-The supported logical components are Crash, Ride, Closed Hi-Hat, Open Hi-Hat, Hi-Hat Pedal, Hi-Hat Pedal Position, Snare, Kick, Hi Tom, Mid Tom, and Low Tom. The pedal-position component is continuous state rather than a playable lane.
+The supported logical components are Crash, Crash 2, Ride, Ride Bell, Closed Hi-Hat, Open Hi-Hat, Hi-Hat Pedal, Hi-Hat Pedal Position, Snare, Kick, Hi Tom, Mid Tom, and Low Tom. The pedal-position component is continuous state rather than a playable lane.
+
+Practice splits GM note 57 into Crash 2 and note 53 into Ride Bell independently when the corresponding target is mapped. Otherwise the notes use Crash and Ride. Standalone notation distinguishes all four roles.
 
 The Drum Mapping view can inspect saved mappings, add or remove individual aliases, replace a component's inputs, explicitly resolve conflicts, identify unknown live inputs, and save the edited per-device configuration.
 
@@ -114,7 +116,7 @@ Practice controls include:
 - looping of the current bar, 2, 4, or 8 bars, or a custom bar range
 - Timeline or Sheet Music visualization selected under Settings -> View
 
-Changing practice BPM scales playback time while preserving musical tick positions and tempo changes. Seeking or stopping clears the current matching state. Looping rearms expected events in the loop region while retaining prior loop outcomes, so statistics accumulate per encounter.
+Changing practice BPM scales playback time while preserving musical tick positions and tempo changes. Seeking or stopping clears the current matching state. Looping rearms expected events in the loop region while retaining prior loop outcomes, so statistics accumulate per encounter. Each pass clears visible feedback on both the Timeline and Sheet Music.
 
 A completed full-song practice attempt is converted into a persisted session. Stopped or abandoned attempts are not stored as completed sessions.
 
@@ -185,7 +187,7 @@ The Settings menu contains the authoritative Timeline/Sheet Music view selector,
 Preferences contains exactly:
 
 - Theme: System, Dark, or Light
-- Accent Colour: Blue, Teal, Purple, or Amber
+- Accent Colour: Apricot (default), Blue, Teal, Purple, or Amber
 - UI Scale: Small, Normal, or Large
 - Reset All Data
 
@@ -215,10 +217,9 @@ Source MIDI and audio files are not deleted. Reset failures are reported. The de
 ## 17. Known limitations
 
 - Final physical validation with the NUX DM-1 is pending. A pedal interaction may emit more than one MIDI event; whether that behavior originates in hardware, configuration, or software handling has not been established.
-- Continuous hi-hat CC is calibrated, persisted, and tracked as pedal state, but it does not create a hit and does not currently alter scoring articulation.
-- General MIDI lesson conversion for Practice currently groups GM hi-hat notes 42, 44, and 46 into the closed/general hi-hat target. Standalone notation distinguishes closed, pedal, and open GM hi-hat notes.
+- Continuous hi-hat CC is calibrated, persisted, and tracked as pedal state, and can classify stick hits in [shared-note mode](SHARED_HI_HAT.md). A CC update alone creates no scored hit.
+- General MIDI lesson conversion for Practice without shared-note mode groups GM hi-hat notes 42, 44, and 46 into the closed/general hi-hat target. Standalone notation distinguishes closed, pedal, and open GM hi-hat notes.
 - Only one live MIDI input connection is supported at a time.
 - Backing-audio synchronization and MIDI latency compensation require manual calibration and physical validation.
 - Windows is the currently verified development platform; cross-platform behavior has not completed validation.
 - Some non-critical settings and Track Library load/save paths fall back silently or do not surface every persistence error consistently.
-- The repository does not yet contain license text files or automated CI configuration.

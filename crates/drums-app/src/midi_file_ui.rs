@@ -1,12 +1,12 @@
-//! Track Library and Practice views. Parsing and scoring remain in `drums-core`.
+//! Practice controls and timeline. Parsing and scoring remain in `drums-core`.
 
 use std::collections::BTreeSet;
 
-use crate::{DrumApp, LibrarySort, PracticeLoopMode, PracticeVisual, View};
+use crate::{DrumApp, PracticeLoopMode, PracticeVisual, View};
 use drums_core::{
-    count_tokens, DrumComponent, ExpectedNote, MidiFile, MidiTiming, MusicalTransport,
-    PracticePerformance, PracticeResult, PracticeResultKind, Subdivision, TargetState,
-    TimingJudgment, TimingTendency, TransportState,
+    count_tokens, DrumComponent, ExpectedNote, MusicalTransport, PracticePerformance,
+    PracticeResult, PracticeResultKind, Subdivision, TimingJudgment, TimingTendency,
+    TransportState,
 };
 use eframe::egui;
 
@@ -36,340 +36,16 @@ impl ExpectedTimelineDrums {
     }
 }
 
-#[derive(Default)]
-struct LibraryCardActions {
-    practice_path: Option<String>,
-    analysis_path: Option<String>,
-    sheet_path: Option<String>,
-    rename: Option<(String, String)>,
-    remove: Option<String>,
-}
-
-pub fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
-    ui.add_space(8.0);
-    ui.heading("YOUR TRACKS");
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("+ IMPORT MIDI").clicked() {
-            app.import_midi_clicked();
-        }
-        if app.transport.is_some()
-            && app.practice_session.is_some()
-            && ui.button("Open Practice").clicked()
-        {
-            app.view = View::Practice;
-        }
-        ui.add(
-            egui::TextEdit::singleline(&mut app.library_search)
-                .hint_text("Search tracks...")
-                .desired_width(260.0),
-        );
-        ui.label("Sort by:");
-        egui::ComboBox::from_id_salt("library_sort")
-            .selected_text(app.library_sort.label())
-            .show_ui(ui, |ui| {
-                for value in [
-                    LibrarySort::RecentlyPlayed,
-                    LibrarySort::RecentlyAdded,
-                    LibrarySort::Name,
-                    LibrarySort::Bpm,
-                    LibrarySort::Accuracy,
-                ] {
-                    ui.selectable_value(&mut app.library_sort, value, value.label());
-                }
-            });
-    });
-    if app.track_library.is_empty() {
-        ui.add_space(30.0);
-        ui.vertical_centered(|ui| {
-            ui.heading("No MIDI tracks yet");
-            ui.label("Import a MIDI file to start practicing.");
-            if ui.button("+ IMPORT MIDI").clicked() {
-                app.import_midi_clicked();
-            }
-        });
-        return;
-    }
-
-    let query = app.library_search.trim().to_lowercase();
-    let mut entries = app.track_library.clone();
-    entries.retain(|entry| {
-        query.is_empty()
-            || entry.display_name.to_lowercase().contains(&query)
-            || entry.path.to_lowercase().contains(&query)
-    });
-    entries.sort_by(|a, b| match app.library_sort {
-        LibrarySort::RecentlyPlayed => b.last_practiced_at.cmp(&a.last_practiced_at),
-        LibrarySort::RecentlyAdded => b.added_at.cmp(&a.added_at),
-        LibrarySort::Name => a
-            .display_name
-            .to_lowercase()
-            .cmp(&b.display_name.to_lowercase()),
-        LibrarySort::Bpm => a
-            .bpm
-            .partial_cmp(&b.bpm)
-            .unwrap_or(std::cmp::Ordering::Equal),
-        LibrarySort::Accuracy => b
-            .last_accuracy
-            .partial_cmp(&a.last_accuracy)
-            .unwrap_or(std::cmp::Ordering::Equal),
-    });
-    let mut actions = LibraryCardActions::default();
-    for entry in &entries {
-        ui.push_id(("track_row", &entry.path), |ui| {
-            // Bound only the horizontal dimension. Height remains entirely
-            // content-driven, and the page-level ScrollArea handles overflow.
-            ui.set_width(ui.available_width());
-            library_card(app, ui, entry, &mut actions);
-        });
-        ui.add_space(8.0);
-    }
-
-    if let Some((path, name)) = actions.rename {
-        app.library_rename_path = Some(path);
-        app.library_rename_buffer = name;
-    }
-    if let Some(path) = actions.remove {
-        app.library_remove_path = Some(path);
-    }
-    if let Some(path) = actions.practice_path {
-        match app.open_library_entry(&path) {
-            Ok(()) => app.view = View::Practice,
-            Err(error) => app.midi_import_error = Some(error),
-        }
-    }
-    if let Some(path) = actions.analysis_path {
-        app.analysis_track_path = Some(path);
-        app.analysis_session_id = None;
-        app.view = View::PerformanceAnalysis;
-    }
-    if let Some(path) = actions.sheet_path {
-        if let Err(error) = app.open_sheet_music(&path) {
-            app.midi_import_error = Some(error);
-        }
-    }
-    library_edit_prompts(app, ui);
-}
-
-fn library_card(
-    app: &mut DrumApp,
-    ui: &mut egui::Ui,
-    entry: &crate::track_library::LibraryEntry,
-    actions: &mut LibraryCardActions,
-) {
-    let selected = app.library_selected_path.as_deref() == Some(entry.path.as_str());
-    let active = app.current_library_path.as_deref() == Some(entry.path.as_str());
-    let card_fill = if selected {
-        ui.visuals().widgets.active.weak_bg_fill
-    } else {
-        ui.visuals().faint_bg_color
-    };
-    egui::Frame::group(ui.style())
-        .fill(card_fill)
-        .stroke(egui::Stroke::new(
-            if selected { 2.0_f32 } else { 1.0_f32 },
-            if selected {
-                app.accent_color()
-            } else {
-                ui.visuals().widgets.noninteractive.bg_stroke.color
-            },
-        ))
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            ui.horizontal(|ui| {
-                let title_width = (ui.available_width() - 42.0).max(80.0);
-                let title = ui.add_sized(
-                    [title_width, 24.0],
-                    egui::Label::new(egui::RichText::new(&entry.display_name).strong().size(18.0))
-                        .truncate()
-                        .sense(egui::Sense::click()),
-                );
-                if title.clicked() {
-                    app.library_selected_path = Some(entry.path.clone());
-                }
-                title.on_hover_text("Select track");
-                library_card_menu(ui, entry, actions);
-            });
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.weak(
-                    entry
-                        .bpm
-                        .map(|value| format!("{value:.0} BPM"))
-                        .unwrap_or_else(|| "N/A BPM".into()),
-                );
-                ui.separator();
-                ui.weak(entry.time_signature.as_deref().unwrap_or("N/A"));
-                ui.separator();
-                ui.weak(
-                    entry
-                        .duration_seconds
-                        .map(duration_text)
-                        .unwrap_or_else(|| "N/A".into()),
-                );
-                ui.separator();
-                ui.weak(format!("{} notes", entry.note_count));
-                if entry.likely_drums {
-                    ui.colored_label(egui::Color32::from_rgb(225, 185, 75), "LIKELY DRUMS");
-                }
-                let history = app
-                    .session_store
-                    .load_for_track(&entry.path)
-                    .unwrap_or_default();
-                if let Some(latest) = history.first() {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(90, 210, 135),
-                        format!("Last: {:.1}%", latest.statistics.accuracy),
-                    );
-                    if let Some(best) = history
-                        .iter()
-                        .max_by(|a, b| a.statistics.accuracy.total_cmp(&b.statistics.accuracy))
-                    {
-                        ui.weak(format!("Best: {:.1}%", best.statistics.accuracy));
-                    }
-                    ui.weak(format!("Sessions: {}", history.len()));
-                } else {
-                    ui.weak("Not practiced yet");
-                }
-                if active {
-                    ui.colored_label(egui::Color32::from_rgb(90, 210, 135), "ACTIVE");
-                }
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Practice  >").clicked() {
-                    actions.practice_path = Some(entry.path.clone());
-                }
-                if ui.button("Performance Analysis").clicked() {
-                    actions.analysis_path = Some(entry.path.clone());
-                }
-                if ui.button("Sheet Music").clicked() {
-                    actions.sheet_path = Some(entry.path.clone());
-                }
-                egui::CollapsingHeader::new("Details")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.monospace(format!(
-                            "Filename: {}",
-                            std::path::Path::new(&entry.path)
-                                .file_name()
-                                .and_then(|value| value.to_str())
-                                .unwrap_or("Unknown")
-                        ));
-                        ui.monospace(format!("Path: {}", entry.path));
-                        if let Ok(file) = MidiFile::from_path(&entry.path) {
-                            metadata(ui, &file);
-                        } else {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(230, 120, 120),
-                                "File is unavailable",
-                            );
-                        }
-                    });
-            });
-        });
-}
-
-fn library_card_menu(
-    ui: &mut egui::Ui,
-    entry: &crate::track_library::LibraryEntry,
-    actions: &mut LibraryCardActions,
-) {
-    ui.menu_button("...", |ui| {
-        if ui.button("Practice").clicked() {
-            actions.practice_path = Some(entry.path.clone());
-            ui.close_menu();
-        }
-        if ui.button("Performance Analysis").clicked() {
-            actions.analysis_path = Some(entry.path.clone());
-            ui.close_menu();
-        }
-        if ui.button("Sheet Music").clicked() {
-            actions.sheet_path = Some(entry.path.clone());
-            ui.close_menu();
-        }
-        if ui.button("Rename").clicked() {
-            actions.rename = Some((entry.path.clone(), entry.display_name.clone()));
-            ui.close_menu();
-        }
-        if ui.button("Remove from Library").clicked() {
-            actions.remove = Some(entry.path.clone());
-            ui.close_menu();
-        }
-        if ui.button("Show File Location").clicked() {
-            if let Some(parent) = std::path::Path::new(&entry.path).parent() {
-                let _ = std::process::Command::new("explorer").arg(parent).spawn();
-            }
-            ui.close_menu();
-        }
-    });
-}
-
-fn library_edit_prompts(app: &mut DrumApp, ui: &mut egui::Ui) {
-    if let Some(path) = app.library_rename_path.clone() {
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("Display name:");
-            ui.text_edit_singleline(&mut app.library_rename_buffer);
-            if ui.button("Save Rename").clicked() {
-                if let Some(entry) = app
-                    .track_library
-                    .iter_mut()
-                    .find(|entry| entry.path == path)
-                {
-                    let name = app.library_rename_buffer.trim();
-                    if !name.is_empty() {
-                        entry.display_name = name.to_string();
-                    }
-                }
-                app.save_track_library();
-                app.library_rename_path = None;
-            }
-            if ui.button("Cancel").clicked() {
-                app.library_rename_path = None;
-            }
-        });
-    }
-    if let Some(path) = app.library_remove_path.clone() {
-        let name = app
-            .track_library
-            .iter()
-            .find(|entry| entry.path == path)
-            .map(|entry| entry.display_name.clone())
-            .unwrap_or_else(|| "track".into());
-        ui.separator();
-        ui.label(format!(
-            "Remove {name} from your library? The MIDI file will not be deleted."
-        ));
-        ui.horizontal(|ui| {
-            if ui.button("Cancel").clicked() {
-                app.library_remove_path = None;
-            }
-            if ui.button("Remove").clicked() {
-                app.track_library.retain(|entry| entry.path != path);
-                if app.library_selected_path.as_deref() == Some(path.as_str()) {
-                    app.library_selected_path = None;
-                }
-                app.save_track_library();
-                app.library_remove_path = None;
-            }
-        });
-    }
-}
-
 pub fn show_practice(app: &mut DrumApp, ui: &mut egui::Ui) {
-    let (Some(file), Some(track)) = (&app.imported_midi, app.selected_drum_track) else {
+    if app.practice_session.is_none() {
         ui.heading("No track selected");
         if ui.button("Your Tracks").clicked() {
             app.view = View::TrackLibrary;
         }
         return;
     };
-    let expected = file.expected_notes_for_track(track, app.active_config.as_ref());
-    practice_interface(app, ui, &expected);
+    practice_header(app, ui);
+    practice_content(app, ui);
 }
 
 pub fn show_practice_persistent_header(app: &mut DrumApp, ui: &mut egui::Ui) {
@@ -379,123 +55,24 @@ pub fn show_practice_persistent_header(app: &mut DrumApp, ui: &mut egui::Ui) {
 }
 
 pub fn show_practice_sheet_content(app: &mut DrumApp, ui: &mut egui::Ui) {
-    let (Some(file), Some(track)) = (&app.imported_midi, app.selected_drum_track) else {
+    if app.practice_session.is_none() {
         ui.label("No track selected");
         return;
     };
-    let expected = file.expected_notes_for_track(track, app.active_config.as_ref());
-    practice_content(app, ui, &expected);
+    practice_content(app, ui);
 }
 
-fn backing_audio_controls(app: &mut DrumApp, ui: &mut egui::Ui) {
-    let loaded = app.backing_audio.is_loaded();
-    let mut choose_audio = false;
-    let mut remove_audio = false;
-    let mut seek = app.backing_audio.position();
-    let duration = app.backing_audio.duration();
-    let mut seek_changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.strong("AUDIO BACKING TRACK");
-        if !loaded {
-            ui.weak("No backing track loaded");
-            choose_audio = ui.button("Add Backing Track").clicked();
-            return;
-        }
-        ui.label(
-            app.backing_audio
-                .path()
-                .and_then(|p| p.file_name())
-                .and_then(|p| p.to_str())
-                .unwrap_or("Audio"),
-        );
-        if ui.small_button("Play").clicked() {
-            app.backing_audio.play();
-        }
-        if ui.small_button("Pause").clicked() {
-            app.backing_audio.pause();
-        }
-        if ui.small_button("Stop").clicked() {
-            app.backing_audio.stop();
-            seek = 0.0;
-        }
-        ui.monospace(format!("{} / {}", time_text(seek), time_text(duration)));
-        seek_changed = ui
-            .add_sized(
-                [220.0, 20.0],
-                egui::Slider::new(&mut seek, 0.0..=duration.max(0.001))
-                    .show_value(false)
-                    .text("Seek"),
-            )
-            .changed();
-        let mut volume = app.backing_audio.volume();
-        if ui
-            .add_sized(
-                [135.0, 20.0],
-                egui::Slider::new(&mut volume, 0.0..=1.0).text("Volume"),
-            )
-            .changed()
-        {
-            app.backing_audio.set_volume(volume);
-        }
-        let mut muted = app.backing_audio.muted();
-        if ui.checkbox(&mut muted, "Mute").changed() {
-            app.backing_audio.set_muted(muted);
-        }
-        if ui
-            .checkbox(
-                &mut app.start_audio_with_practice,
-                "Start audio with practice",
-            )
-            .changed()
-        {
-            let _ = app.save_practice_settings();
-        }
-        choose_audio = ui.small_button("Replace Audio").clicked();
-        remove_audio = ui.small_button("Remove Audio").clicked();
-    });
-    if seek_changed {
-        let _ = app.backing_audio.seek(seek);
-        if let Some(transport) = app.transport.as_mut() {
-            let midi_seconds = (seek - app.audio_sync_offset_ms / 1_000.0).max(0.0);
-            transport.seek(
-                transport
-                    .effective_tick_at_seconds(midi_seconds)
-                    .min(i64::MAX as u64) as i64,
-            );
-            if let Some(session) = app.practice_session.as_mut() {
-                session.on_seek_to_tick(transport.current_tick(), transport);
-            }
-        }
-    }
-    if remove_audio {
-        app.backing_audio.unload();
-        app.status = "Backing audio removed from the current practice context.".into();
-    }
-    if choose_audio {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Audio", &["mp3", "wav", "ogg", "flac"])
-            .set_title("Choose backing track")
-            .pick_file()
-        else {
-            return;
-        };
-        match app.backing_audio.load(path) {
-            Ok(()) => app.status = "Backing audio loaded for the current practice.".into(),
-            Err(error) => app.status = format!("Could not load audio file. Reason: {error}"),
-        }
-    }
-}
-
-/// Phase 5A practice composition. Musical state remains owned by drums-core;
-/// this function only arranges controls and renders a bounded view of it.
-fn practice_interface(app: &mut DrumApp, ui: &mut egui::Ui, expected: &[ExpectedNote]) {
-    practice_header(app, ui);
-    practice_content(app, ui, expected);
-}
-
+/// Keep the transport controls visible while the sheet scrolls.
 fn practice_header(app: &mut DrumApp, ui: &mut egui::Ui) {
-    practice_top_bar(app, ui);
-    ui.add_space(10.0);
+    if !app.focus_mode
+        || std::time::Instant::now() < app.controls_until
+        || app.practice_options
+        || ui.memory(|m| m.any_popup_open())
+    {
+        practice_top_bar(app, ui);
+        crate::backing_ui::strip(app, ui);
+    }
+    ui.add_space(2.0);
 
     if app.count_in_active {
         if let Some(transport) = app.transport.as_ref() {
@@ -512,7 +89,7 @@ fn practice_header(app: &mut DrumApp, ui: &mut egui::Ui) {
                     egui::RichText::new(remaining.to_string())
                         .strong()
                         .size(52.0)
-                        .color(egui::Color32::from_rgb(120, 205, 255)),
+                        .color(ui.visuals().hyperlink_color),
                 );
                 ui.horizontal(|ui| {
                     for token in count_tokens(
@@ -524,7 +101,7 @@ fn practice_header(app: &mut DrumApp, ui: &mut egui::Ui) {
                             .strong()
                             .size(if token.active { 22.0 } else { 18.0 });
                         if token.active {
-                            ui.colored_label(egui::Color32::from_rgb(120, 205, 255), text);
+                            ui.colored_label(ui.visuals().hyperlink_color, text);
                         } else {
                             ui.label(text);
                         }
@@ -535,29 +112,19 @@ fn practice_header(app: &mut DrumApp, ui: &mut egui::Ui) {
         }
     }
     practice_feedback_bar(app, ui);
-    ui.add_space(6.0);
-    egui::Frame::group(ui.style())
-        .inner_margin(egui::Margin::symmetric(10, 7))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            backing_audio_controls(app, ui)
-        });
-    ui.add_space(6.0);
-    practice_metronome_strip(app, ui);
-    ui.add_space(4.0);
+    ui.add_space(4.);
 }
 
-fn practice_content(app: &mut DrumApp, ui: &mut egui::Ui, expected: &[ExpectedNote]) {
+fn practice_content(app: &mut DrumApp, ui: &mut egui::Ui) {
     let Some(transport) = app.transport.as_ref() else {
         return;
     };
-    let song_complete = app.practice_session.as_ref().is_some_and(|session| {
-        session.matchable_count() > 0
-            && session.finalized_matchable_count() == session.matchable_count()
-            && session
-                .current_target(transport.current_tick(), transport)
-                .is_none()
-    });
+    let song_complete = app.active_loop_region().is_none()
+        && !app.count_in_active
+        && app
+            .practice_session
+            .as_ref()
+            .is_some_and(|session| session.all_targets_finalized());
 
     if song_complete {
         // A final hit can complete the session before the transport reaches its
@@ -566,12 +133,21 @@ fn practice_content(app: &mut DrumApp, ui: &mut egui::Ui, expected: &[ExpectedNo
         let performance = app
             .practice_session
             .as_ref()
-            .map(PracticePerformance::from_session);
-        if let Some(performance) = &performance {
-            show_performance_summary(ui, performance);
+            .map(|session| session.performance());
+        if let Some(performance) = performance {
+            if app.practice_visual == PracticeVisual::SheetMusic {
+                egui::ScrollArea::vertical()
+                    .max_height((ui.available_height() - 60.0).max(80.0))
+                    .show(ui, |ui| show_performance_summary(ui, performance));
+            } else {
+                show_performance_summary(ui, performance);
+            }
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
+            if ui.button("Timing by bar").clicked() {
+                app.review_live();
+            }
             if ui.button("Practice Again").clicked() {
                 app.restart_practice(true);
             }
@@ -587,12 +163,9 @@ fn practice_content(app: &mut DrumApp, ui: &mut egui::Ui, expected: &[ExpectedNo
         return;
     }
 
-    if let Some(transport) = app.transport.as_ref() {
-        let results = app
-            .practice_session
-            .as_ref()
-            .map(|session| session.results())
-            .unwrap_or(&[]);
+    if let Some(session) = app.practice_session.as_ref() {
+        let results = session.pass_results();
+        let expected = session.expected();
         match app.practice_visual {
             PracticeVisual::Timeline => {
                 rhythm_grid(
@@ -619,11 +192,11 @@ fn practice_content(app: &mut DrumApp, ui: &mut egui::Ui, expected: &[ExpectedNo
                         .notation_follow_suspended_until
                         .is_none_or(|until| std::time::Instant::now() >= until);
                 if let Some(score) = app.notation_score.as_ref() {
-                    crate::notation_ui::show_practice_score(
+                    crate::notation_ui::show_score(
                         ui,
                         score,
                         transport.current_tick(),
-                        results,
+                        Some(results),
                         follow,
                         app.notation_zoom,
                     )
@@ -635,67 +208,277 @@ fn practice_content(app: &mut DrumApp, ui: &mut egui::Ui, expected: &[ExpectedNo
     }
 }
 
-fn practice_metronome_strip(app: &mut DrumApp, ui: &mut egui::Ui) {
-    let Some(transport) = app.transport.as_ref() else {
+pub fn practice_options(app: &mut DrumApp, ctx: &egui::Context) {
+    if !app.practice_options {
         return;
-    };
+    }
+    let mut done = false;
+    let modal = egui::Modal::new("practice_options".into()).show(ctx, |ui| {
+        ui.set_width((ctx.screen_rect().width() - 60.).clamp(260., 510.));
+        ui.horizontal(|ui| {
+            ui.heading("Practice settings");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                done = ui.button("Done").clicked();
+            });
+        });
+        let h = ctx.screen_rect().height() * 0.74;
+        egui::ScrollArea::vertical()
+            .min_scrolled_height(h)
+            .max_height(h)
+            .show(ui, |ui| options_content(app, ui));
+    });
+    if done || modal.should_close() {
+        app.practice_options = false;
+    }
+}
+
+fn options_content(app: &mut DrumApp, ui: &mut egui::Ui) {
+    let mut save = false;
+    ui.add_space(6.);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("View");
+        save |= ui
+            .selectable_value(
+                &mut app.practice_visual,
+                PracticeVisual::Timeline,
+                "Timeline",
+            )
+            .changed();
+        save |= ui
+            .selectable_value(
+                &mut app.practice_visual,
+                PracticeVisual::SheetMusic,
+                "Sheet music",
+            )
+            .changed();
+    });
+    save |= ui.checkbox(&mut app.show_next, "Show next hit").changed();
+    if app.practice_visual == PracticeVisual::Timeline {
+        save |= ui
+            .checkbox(
+                &mut app.expected_drums_only,
+                "Only show drums used in this track",
+            )
+            .changed();
+    } else {
+        ui.checkbox(&mut app.notation_follow_playback, "Follow playback");
+        ui.add(
+            egui::Slider::new(&mut app.notation_zoom, 0.7..=2.)
+                .text("Zoom")
+                .fixed_decimals(1),
+        );
+    }
+    ui.separator();
+    ui.checkbox(&mut app.metronome_enabled, "Metronome");
     let subdivision = app.metronome.subdivision();
-    let tokens = count_tokens(
-        transport.position_map(),
-        transport.current_tick(),
-        subdivision,
-    );
-    ui.horizontal(|ui| {
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().extreme_bg_color)
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong("METRONOME");
-                    let toggle = if app.metronome_enabled { "ON" } else { "OFF" };
-                    ui.checkbox(&mut app.metronome_enabled, toggle);
-                    ui.weak(subdivision_long_label(subdivision));
-                    ui.separator();
-                    for token in &tokens {
-                        let color = if token.active {
-                            egui::Color32::from_rgb(105, 220, 255)
-                        } else {
-                            egui::Color32::from_gray(165)
-                        };
-                        ui.colored_label(
-                            color,
-                            egui::RichText::new(&token.label)
-                                .strong()
-                                .size(if token.active { 18.0 } else { 16.0 }),
+    let mut selection = (!app.subdivision_auto).then_some(subdivision);
+    let before = selection;
+    egui::Grid::new("practice_timing")
+        .spacing([24., 6.])
+        .show(ui, |ui| {
+            ui.label("Subdivision").on_hover_text(
+                "How often the metronome clicks and the timeline divides each beat.",
+            );
+            egui::ComboBox::from_id_salt("subdivision")
+                .width(180.)
+                .selected_text(if app.subdivision_auto {
+                    format!("Auto ({})", subdivision_long_label(subdivision))
+                } else {
+                    subdivision_long_label(subdivision).into()
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut selection, None, "Auto");
+                    for value in [
+                        Subdivision::Quarter,
+                        Subdivision::Eighth,
+                        Subdivision::Sixteenth,
+                    ] {
+                        ui.selectable_value(
+                            &mut selection,
+                            Some(value),
+                            subdivision_long_label(value),
                         );
                     }
                 });
-            });
-        if app.practice_visual == PracticeVisual::SheetMusic {
-            ui.add_space(12.0);
-            ui.separator();
-            ui.weak("SHEET MUSIC");
-            if ui.small_button("−").clicked() {
-                app.notation_zoom = (app.notation_zoom - 0.1).max(0.7);
+            ui.end_row();
+            ui.label("Count-in")
+                .on_hover_text("Beats to count before playback starts.");
+            let count = |bars| match bars {
+                0 => "Off".to_owned(),
+                1 => "1 bar".to_owned(),
+                _ => format!("{bars} bars"),
+            };
+            egui::ComboBox::from_id_salt("count_in")
+                .width(180.)
+                .selected_text(count(app.count_in_bars))
+                .show_ui(ui, |ui| {
+                    for n in [0, 1, 2, 4, 8] {
+                        ui.selectable_value(&mut app.count_in_bars, n, count(n));
+                    }
+                });
+            ui.end_row();
+            if app.practice_visual == PracticeVisual::Timeline {
+                ui.label("Look ahead")
+                    .on_hover_text("How much of the upcoming track to show.");
+                egui::ComboBox::from_id_salt("lookahead")
+                    .width(180.)
+                    .selected_text(format!("{:.0} sec", app.practice_lookahead_seconds))
+                    .show_ui(ui, |ui| {
+                        for seconds in [1., 2., 4., 6., 8.] {
+                            ui.selectable_value(
+                                &mut app.practice_lookahead_seconds,
+                                seconds,
+                                format!("{seconds:.0} sec"),
+                            );
+                        }
+                    });
+                ui.end_row();
             }
-            ui.weak(format!("Zoom {:.0}%", app.notation_zoom * 100.0));
-            if ui.small_button("+").clicked() {
-                app.notation_zoom = (app.notation_zoom + 0.1).min(2.0);
+        });
+    if before != selection {
+        app.subdivision_auto = selection.is_none();
+        app.metronome.set_subdivision(
+            selection
+                .or(app.subdivision_suggestion.map(|s| s.subdivision))
+                .unwrap_or(subdivision),
+        );
+        if let Some(t) = &app.transport {
+            app.metronome.sync_to_transport(t);
+        }
+    }
+    ui.separator();
+    if app.backing_audio.is_loaded() {
+        crate::backing_ui::settings(app, ui);
+    } else if ui.button("Add backing track").clicked() {
+        crate::backing_ui::choose(app);
+    }
+    ui.collapsing("Timing adjustments", |ui| {
+        save |= ui
+            .add(
+                egui::DragValue::new(&mut app.midi_input_latency_ms)
+                    .range(0.0..=500.)
+                    .prefix("MIDI latency  ")
+                    .suffix(" ms"),
+            )
+            .changed();
+        if ui
+            .add(
+                egui::DragValue::new(&mut app.audio_sync_offset_ms)
+                    .range(-1000.0..=1000.)
+                    .prefix("Audio offset  ")
+                    .suffix(" ms"),
+            )
+            .changed()
+        {
+            save = true;
+            app.resync_backing_audio();
+        }
+    });
+    if save {
+        if let Err(e) = app.save_practice_settings() {
+            app.status = e.to_string();
+        }
+    }
+}
+
+fn tempo_menu(app: &mut DrumApp, ui: &mut egui::Ui, bpm: f64, original: f64) {
+    ui.menu_button(format!("{bpm:.0} BPM"), |ui| {
+        ui.set_width(285.);
+        ui.strong(format!("Practice tempo   ·   Original {original:.0} BPM"));
+        ui.spacing_mut().slider_width = 198.;
+        let mut value = bpm;
+        let mut reset = false;
+        let mut changed = ui
+            .add(
+                egui::Slider::new(&mut value, 20.0..=300.)
+                    .suffix(" BPM")
+                    .fixed_decimals(0),
+            )
+            .changed();
+        ui.horizontal(|ui| {
+            for percent in [50, 75, 100, 125] {
+                let target = original * percent as f64 / 100.;
+                if ui
+                    .add_enabled(
+                        percent == 100 || valid_practice_bpm(target).is_some(),
+                        egui::Button::new(format!("{percent}%")),
+                    )
+                    .clicked()
+                {
+                    value = target;
+                    reset = percent == 100;
+                    changed = true;
+                }
             }
-            ui.checkbox(&mut app.notation_follow_playback, "Follow Playback");
-        } else {
-            ui.add_space(12.0);
-            ui.separator();
-            if ui
-                .checkbox(&mut app.expected_drums_only, "Expected Drums Only")
-                .changed()
-            {
-                if let Err(error) = app.save_practice_settings() {
-                    app.status = format!("Could not save Practice settings: {error}");
+        });
+        if changed {
+            app.coach.ramp.reset();
+            if let Some(t) = &mut app.transport {
+                if reset {
+                    t.reset_practice_tempo();
+                } else {
+                    t.set_practice_bpm(value);
+                }
+                app.metronome.sync_to_transport(t);
+            }
+            app.resync_backing_audio();
+        }
+        ui.separator();
+        crate::coach_ui::tempo(ui, app);
+    })
+    .response
+    .on_hover_text("Change speed or increase tempo automatically");
+}
+
+fn loop_menu(app: &mut DrumApp, ui: &mut egui::Ui, last_bar: u64) {
+    let mode = app.practice_loop_mode;
+    let label = if mode == PracticeLoopMode::Off {
+        "Loop".to_owned()
+    } else {
+        format!("Loop · {}", mode.label())
+    };
+    ui.menu_button(label, |ui| {
+        for item in [
+            PracticeLoopMode::Off,
+            PracticeLoopMode::CurrentBar,
+            PracticeLoopMode::TwoBars,
+            PracticeLoopMode::FourBars,
+            PracticeLoopMode::EightBars,
+            PracticeLoopMode::FullTrack,
+            PracticeLoopMode::Custom,
+        ] {
+            if ui.selectable_label(item == mode, item.label()).clicked() {
+                app.configure_loop(item);
+                if item != PracticeLoopMode::Custom {
+                    ui.close_menu();
                 }
             }
         }
+        if app.practice_loop_mode == PracticeLoopMode::Custom {
+            ui.separator();
+            let mut first = app.practice_loop_start_bar;
+            let mut last = app.practice_loop_end_bar.saturating_sub(1).max(first);
+            ui.horizontal(|ui| {
+                ui.label("Bars");
+                ui.add(egui::DragValue::new(&mut first).range(1..=last_bar));
+                ui.label("to");
+                ui.add(egui::DragValue::new(&mut last).range(first..=last_bar));
+            });
+            if first != app.practice_loop_start_bar || last + 1 != app.practice_loop_end_bar {
+                app.practice_loop_start_bar = first;
+                app.practice_loop_end_bar = last.max(first) + 1;
+                app.configure_loop(PracticeLoopMode::Custom);
+            }
+        }
     });
+    if app.active_loop_region().is_some() {
+        ui.weak(format!("Pass {}", app.practice_loop_iteration))
+            .on_hover_text(format!(
+                "Bars {} to {}",
+                app.practice_loop_start_bar,
+                app.practice_loop_end_bar - 1
+            ));
+    }
 }
 
 fn timeline_label_width(total_width: f32) -> f32 {
@@ -716,304 +499,149 @@ fn timeline_horizontal_geometry(rect: egui::Rect) -> TimelineHorizontalGeometry 
 }
 
 fn practice_top_bar(app: &mut DrumApp, ui: &mut egui::Ui) {
-    let Some(transport) = app.transport.as_ref() else {
+    let Some(t) = app.transport.as_ref() else {
         return;
     };
-    let current_tick = transport.current_tick();
-    let final_tick = transport.final_tick();
-    let state = transport.state();
-    let musical = transport.musical_position();
-    let elapsed = transport.elapsed_seconds();
-    let total = transport.total_seconds();
-    let original_bpm = transport.original_bpm();
-    let practice_bpm = transport.practice_starting_bpm();
-    let song_name = app
-        .imported_midi
-        .as_ref()
-        .map(|file| file.filename.clone())
-        .unwrap_or_else(|| "MIDI Practice".into());
-    let track_meta = app
-        .imported_midi
-        .as_ref()
-        .map(|file| {
-            let (n, d) = transport.position_map().time_signature_at_tick(0);
-            let notes = app
-                .selected_drum_track
-                .and_then(|i| file.tracks.get(i))
-                .map(|t| t.note_event_count)
-                .unwrap_or(0);
-            format!("{n}/{d}  •  {}  •  {notes} notes", time_text(total))
-        })
+    let current_tick = t.current_tick();
+    let final_tick = t.final_tick();
+    let elapsed = t.elapsed_seconds();
+    let total = t.total_seconds();
+    let state = t.state();
+    let position = t.musical_position();
+    let bpm = t.practice_starting_bpm();
+    let original = t.original_starting_bpm();
+    let last_bar = t
+        .position_map()
+        .position_at_tick(final_tick.saturating_sub(1))
+        .measure;
+    let title = app
+        .track_library
+        .iter()
+        .find(|e| Some(&e.path) == app.current_library_path.as_ref())
+        .map(|e| e.display_name.clone())
+        .or_else(|| app.imported_midi.as_ref().map(|file| file.filename.clone()))
         .unwrap_or_default();
-
+    let mut seek_tick = current_tick;
     let mut play = false;
-    let mut go_to_tracks = false;
     let mut pause = false;
     let mut stop = false;
-    let mut beginning = false;
-    let mut end = false;
-    let mut bpm_delta = 0.0;
-    let mut manual_bpm = practice_bpm;
-    let mut manual_bpm_changed = false;
-    let mut reset_bpm = false;
-    let mut subdivision = app.metronome.subdivision();
-    let mut subdivision_auto = app.subdivision_auto;
-    let mut subdivision_changed = false;
-    let mut seek_tick = current_tick;
-    let mut loop_mode = app.practice_loop_mode;
-    let mut loop_changed = false;
-    let last_bar = transport
-        .position_map()
-        .position_at_tick(final_tick)
-        .measure;
-    let mut custom_changed = false;
-    let count_display_tokens = count_tokens(transport.position_map(), current_tick, subdivision);
-
-    egui::Frame::group(ui.style())
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        go_to_tracks = ui.small_button("← Library").clicked();
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&song_name).strong().size(17.0))
-                                .truncate(),
-                        );
-                        ui.weak(&track_meta);
-                    });
-                    ui.horizontal(|ui| {
-                        beginning = ui.button("|<").on_hover_text("Go to beginning").clicked();
-                        play = ui
-                            .add_enabled(state != TransportState::Playing, egui::Button::new(">"))
-                            .on_hover_text("Play / resume")
-                            .clicked();
-                        pause = ui
-                            .add_enabled(state == TransportState::Playing, egui::Button::new("||"))
-                            .on_hover_text("Pause")
-                            .clicked();
-                        stop = ui.button("[]").on_hover_text("Stop").clicked();
-                        end = ui.button(">|").on_hover_text("Go to end").clicked();
-                        ui.monospace(format!("{} / {}", time_text(elapsed), time_text(total)));
-                        ui.weak(format!("Bar {}  Beat {}", musical.measure, musical.beat));
-                    });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.weak("PRACTICE BPM");
-                    ui.horizontal(|ui| {
-                        bpm_delta -= ui.button("−").clicked() as u8 as f64;
-                        manual_bpm_changed |= ui
-                            .add_sized(
-                                [88.0, 30.0],
-                                egui::DragValue::new(&mut manual_bpm)
-                                    .range(20.0..=300.0)
-                                    .speed(1.0)
-                                    .suffix(" BPM"),
-                            )
-                            .changed();
-                        bpm_delta += ui.button("+").clicked() as u8 as f64;
-                        reset_bpm = ui.small_button("Reset").clicked();
-                    });
-                    ui.small(format!("Original {original_bpm:.0} BPM"));
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.weak("SUBDIVISION");
-                    egui::ComboBox::from_id_salt("top_subdivision")
-                        .width(150.0)
-                        .selected_text(if subdivision_auto {
-                            format!("Auto ({})", subdivision_long_label(subdivision))
-                        } else {
-                            subdivision_long_label(subdivision).to_string()
-                        })
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(subdivision_auto, "Auto").clicked() {
-                                subdivision_auto = true;
-                                subdivision_changed = true;
-                                if let Some(s) = app.subdivision_suggestion {
-                                    subdivision = s.subdivision;
-                                }
-                            }
-                            for value in [
-                                Subdivision::Quarter,
-                                Subdivision::Eighth,
-                                Subdivision::Sixteenth,
-                            ] {
-                                if ui
-                                    .selectable_label(
-                                        !subdivision_auto && subdivision == value,
-                                        subdivision_long_label(value),
-                                    )
-                                    .clicked()
-                                {
-                                    subdivision_auto = false;
-                                    subdivision = value;
-                                    subdivision_changed = true;
-                                }
-                            }
-                        });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.weak("COUNT-IN");
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("count_in")
-                            .width(58.0)
-                            .selected_text(if app.count_in_bars == 0 {
-                                "Off".to_string()
-                            } else {
-                                format!(
-                                    "{} Bar{}",
-                                    app.count_in_bars,
-                                    if app.count_in_bars == 1 { "" } else { "s" }
-                                )
-                            })
-                            .show_ui(ui, |ui| {
-                                for bars in [0, 1, 2, 4, 8] {
-                                    ui.selectable_value(
-                                        &mut app.count_in_bars,
-                                        bars,
-                                        if bars == 0 {
-                                            "Off".to_string()
-                                        } else {
-                                            format!(
-                                                "{bars} Bar{}",
-                                                if bars == 1 { "" } else { "s" }
-                                            )
-                                        },
-                                    );
-                                }
-                            });
-                        let mut count_enabled = app.count_in_bars > 0;
-                        if ui.checkbox(&mut count_enabled, "Enabled").changed() {
-                            app.count_in_bars = if count_enabled { 1 } else { 0 };
-                        }
-                    });
-                    if app.count_in_active {
-                        ui.horizontal(|ui| {
-                            for token in &count_display_tokens {
-                                if token.active {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(120, 205, 255),
-                                        egui::RichText::new(&token.label).strong(),
-                                    );
-                                } else {
-                                    ui.label(&token.label);
-                                }
-                            }
-                        });
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.weak("LOOKAHEAD");
-                    egui::ComboBox::from_id_salt("lookahead")
-                        .width(72.0)
-                        .selected_text(format!("{:.0} sec", app.practice_lookahead_seconds))
-                        .show_ui(ui, |ui| {
-                            for seconds in [1.0, 2.0, 4.0, 6.0, 8.0] {
-                                ui.selectable_value(
-                                    &mut app.practice_lookahead_seconds,
-                                    seconds,
-                                    format!("{seconds:.0} sec"),
-                                );
-                            }
-                        });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.weak("LOOP");
-                    egui::ComboBox::from_id_salt("practice_loop")
-                        .width(72.0)
-                        .selected_text(loop_mode.label())
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                PracticeLoopMode::Off,
-                                PracticeLoopMode::CurrentBar,
-                                PracticeLoopMode::TwoBars,
-                                PracticeLoopMode::FourBars,
-                                PracticeLoopMode::EightBars,
-                                PracticeLoopMode::Custom,
-                            ] {
-                                loop_changed |= ui
-                                    .selectable_value(&mut loop_mode, mode, mode.label())
-                                    .changed();
-                            }
-                        });
-                    if loop_mode == PracticeLoopMode::Custom {
-                        ui.horizontal(|ui| {
-                            ui.label("Bars");
-                            custom_changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut app.practice_loop_start_bar)
-                                        .range(1..=last_bar.max(1)),
-                                )
-                                .changed();
-                            custom_changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut app.practice_loop_end_bar)
-                                        .range(2..=last_bar + 1),
-                                )
-                                .changed();
-                        });
-                    } else if app.practice_loop_mode != PracticeLoopMode::Off {
-                        ui.weak(format!(
-                            "{}–{} · {}",
-                            app.practice_loop_start_bar,
-                            app.practice_loop_end_bar,
-                            app.practice_loop_iteration
-                        ));
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.weak("SEEK");
-                    ui.add_sized(
-                        [125.0, 28.0],
-                        egui::Slider::new(&mut seek_tick, 0..=final_tick)
-                            .show_value(false)
-                            .text(""),
-                    );
-                });
-            });
-        });
-
-    if loop_changed {
-        app.configure_loop(loop_mode);
-    }
-    if custom_changed {
-        if app.practice_loop_end_bar <= app.practice_loop_start_bar {
-            app.practice_loop_end_bar = app.practice_loop_start_bar + 1;
+    let mut restart = false;
+    let mut go_to_tracks = false;
+    ui.horizontal_wrapped(|ui| {
+        go_to_tracks = ui
+            .button("Tracks")
+            .on_hover_text("Back to Track Library")
+            .clicked();
+        // Keep transport controls stable as the title and loop selection change.
+        let timer_width = if app.coach.run.is_some() { 100. } else { 0. };
+        let width = (ui.max_rect().width() * 0.5 - 248. - timer_width).max(100.);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 30.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_width(width);
+                ui.add(egui::Label::new(egui::RichText::new(&title).size(17.).strong()).truncate())
+                    .on_hover_text(&title);
+            },
+        );
+        if let Some(run) = &app.coach.run {
+            let secs = run.remaining.as_secs_f64().ceil() as u64;
+            if ui
+                .button(format!(
+                    "{}/{}  {}:{:02}",
+                    run.index + 1,
+                    app.coach.plan.steps.len(),
+                    secs / 60,
+                    secs % 60
+                ))
+                .on_hover_text("Daily routine")
+                .clicked()
+            {
+                app.open_routine();
+            }
         }
-        app.configure_loop(PracticeLoopMode::Custom);
+        let playing = state == TransportState::Playing;
+        let text = if playing { "Pause" } else { "Play" };
+        if ui
+            .add_sized(
+                [72., 30.],
+                egui::Button::new(
+                    egui::RichText::new(text)
+                        .strong()
+                        .color(egui::Color32::BLACK),
+                )
+                .fill(app.accent_color()),
+            )
+            .clicked()
+        {
+            pause = playing;
+            play = !playing;
+        }
+        stop = ui.button("Stop").clicked();
+        restart = ui
+            .button("Restart")
+            .on_hover_text("Start again from the beginning")
+            .clicked();
+        ui.separator();
+        tempo_menu(app, ui, bpm, original);
+        loop_menu(app, ui, last_bar);
+        if !app.backing_audio.is_loaded() && ui.button("+ Backing track").clicked() {
+            crate::backing_ui::choose(app);
+        }
+        let gap =
+            ui.available_rect_before_wrap().width() - if app.focus_mode { 226. } else { 202. };
+        if gap > 0. {
+            ui.add_space(gap);
+        }
+        if ui.button("Practice settings").clicked() {
+            app.practice_options = true;
+        }
+        if ui
+            .button(if app.focus_mode {
+                "Exit focus"
+            } else {
+                "Focus"
+            })
+            .on_hover_text("F11 toggles focus. Move the mouse to show controls.")
+            .clicked()
+        {
+            app.focus_mode = !app.focus_mode;
+            app.controls_until = std::time::Instant::now();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.monospace(duration_text(elapsed));
+        ui.spacing_mut().slider_width = (ui.available_width() - 70.).max(50.);
+        ui.add(egui::Slider::new(&mut seek_tick, 0..=final_tick).show_value(false))
+            .on_hover_text(format!("Bar {} · Beat {}", position.measure, position.beat));
+        ui.monospace(duration_text(total));
+    });
+    if restart || (play && current_tick >= final_tick) {
+        app.restart_practice(true);
+        return;
     }
-    let seek_changed = seek_tick != current_tick;
+    if app.count_in_active
+        && seek_tick != current_tick
+        && app.start_audio_with_practice
+        && app.backing_audio.is_loaded()
+        && state == TransportState::Playing
+    {
+        app.backing_audio.play();
+    }
+    if stop || seek_tick != current_tick {
+        app.coach.ramp.reset();
+        app.count_in_active = false;
+        app.completion_saved = false;
+        app.active_session_recording = None;
+    }
     let Some(transport) = app.transport.as_mut() else {
         return;
     };
-    if reset_bpm {
-        transport.reset_practice_tempo();
-    }
-    if manual_bpm_changed {
-        if let Some(value) = valid_practice_bpm(manual_bpm) {
-            transport.set_practice_bpm(value);
-        }
-    }
-    if bpm_delta != 0.0 {
-        transport.set_practice_bpm(practice_bpm + bpm_delta);
-    }
-    if subdivision_changed {
-        app.subdivision_auto = subdivision_auto;
-        app.metronome.set_subdivision(subdivision);
-        app.metronome.sync_to_transport(transport);
-    }
     if play {
         if state == TransportState::Stopped {
             app.metronome.reset();
             if let Some(session) = app.practice_session.as_mut() {
-                session.reset();
+                session.start_at_bar(current_tick);
             }
             if app.count_in_bars > 0 {
                 app.count_in_active = true;
@@ -1052,6 +680,8 @@ fn practice_top_bar(app: &mut DrumApp, ui: &mut egui::Ui) {
         app.backing_audio.pause();
     }
     if stop {
+        app.practice_loop_iteration = 1;
+        app.active_session_recording = None;
         app.count_in_active = false;
         transport.stop();
         app.metronome.reset();
@@ -1060,13 +690,8 @@ fn practice_top_bar(app: &mut DrumApp, ui: &mut egui::Ui) {
         }
         app.backing_audio.stop();
     }
-    if beginning {
-        seek_tick = 0;
-    }
-    if end {
-        seek_tick = final_tick;
-    }
-    if seek_changed || beginning || end {
+    if seek_tick != current_tick {
+        app.practice_loop_iteration = 1;
         transport.seek(seek_tick.min(i64::MAX as u64) as i64);
         app.metronome.sync_to_transport(transport);
         if let Some(session) = app.practice_session.as_mut() {
@@ -1177,22 +802,33 @@ fn rhythm_grid(
     // Loop iterations reuse musical ticks. Keep the complete result history in
     // drums-core for statistics, but bound visualization work and overlap.
     let results = &results[results.len().saturating_sub(256)..];
-    let lanes = timeline_lanes(expected_drums_only, expected_drums, results);
+    let mut lanes = timeline_lanes(expected_drums_only, expected_drums, results);
+    lanes.retain(|lane| match lane {
+        Some(c @ (DrumComponent::Crash2 | DrumComponent::RideBell)) => {
+            expected_drums.components.contains(c)
+                || results.iter().any(|r| {
+                    r.actual
+                        .as_ref()
+                        .is_some_and(|hit| hit.drum_component == Some(*c))
+                })
+        }
+        _ => true,
+    });
     // The rhythm grid is the primary practice surface. At compact window
     // sizes it remains usable; on larger displays it receives the extra room.
-    let height = (ui.available_height() - 42.0).clamp(320.0, 720.0);
+    let height = (ui.available_height() - 12.0).max(74.0 + lanes.len() as f32 * 24.0);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
     );
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(15, 20, 29));
+    painter.rect_filled(rect, 6.0, ui.visuals().window_fill);
     let geometry = timeline_horizontal_geometry(rect);
     let label_width = geometry.grid_left - rect.left();
     let header_height = 38.0;
     let chart_left = geometry.grid_left;
     let hit_x = geometry.beat_origin;
-    let lane_height = (rect.height() - header_height) / lanes.len().max(1) as f32;
+    let lane_height = (rect.height() - header_height - 32.0) / lanes.len().max(1) as f32;
     let now = transport.elapsed_seconds();
     let past_seconds = 1.5;
     let (window_start, window_end) = visible_time_window(
@@ -1225,7 +861,7 @@ fn rhythm_grid(
                     egui::pos2(seconds_to_x(visible_end), rect.bottom()),
                 ),
                 0.0,
-                egui::Color32::from_rgba_unmultiplied(80, 160, 220, 18),
+                ui.visuals().hyperlink_color.gamma_multiply(0.12),
             );
         }
         for (tick, label) in [(start_tick, "LOOP START"), (end_tick, "LOOP END")] {
@@ -1234,14 +870,14 @@ fn rhythm_grid(
                 let x = seconds_to_x(seconds);
                 painter.line_segment(
                     [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(90, 175, 220)),
+                    egui::Stroke::new(1.5_f32, ui.visuals().hyperlink_color),
                 );
                 painter.text(
                     egui::pos2(x + 3.0, rect.top() + header_height + 3.0),
                     egui::Align2::LEFT_TOP,
                     label,
                     egui::FontId::monospace(9.0),
-                    egui::Color32::from_rgb(120, 195, 230),
+                    ui.visuals().hyperlink_color,
                 );
             }
         }
@@ -1252,18 +888,30 @@ fn rhythm_grid(
             egui::pos2(chart_left, rect.top()),
             egui::pos2(chart_left, rect.bottom()),
         ],
-        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70)),
+        egui::Stroke::new(1.0_f32, ui.visuals().text_color().gamma_multiply(0.26)),
     );
     for (index, component) in lanes.iter().enumerate() {
         let top = rect.top() + header_height + index as f32 * lane_height;
         let center = top + lane_height * 0.5;
         painter.line_segment(
             [egui::pos2(rect.left(), top), egui::pos2(rect.right(), top)],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(35, 43, 56)),
+            egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
         );
         let (label, color) = component
-            .map(|value| (value.label(), component_color(value)))
+            .map(|value| {
+                let name = match value {
+                    DrumComponent::Crash if lanes.contains(&Some(DrumComponent::Crash2)) => {
+                        "CRASH 1"
+                    }
+                    DrumComponent::Ride if lanes.contains(&Some(DrumComponent::RideBell)) => {
+                        "RIDE BOW"
+                    }
+                    _ => value.label(),
+                };
+                (name, component_color(value))
+            })
             .unwrap_or(("UNKNOWN", egui::Color32::from_gray(145)));
+        let color = crate::readable(ui, color);
         painter.circle_filled(egui::pos2(rect.left() + 16.0, center), 6.0, color);
         painter.text(
             egui::pos2(rect.left() + 30.0, center),
@@ -1292,7 +940,7 @@ fn rhythm_grid(
         let end_tick = transport
             .effective_tick_at_seconds((now + lookahead_seconds).min(transport.total_seconds()));
         let header_font = egui::FontId::monospace(11.0);
-        let header_color = egui::Color32::from_gray(175);
+        let header_color = ui.visuals().text_color();
         let mut bar_labels = Vec::new();
         let mut musical_labels = Vec::new();
         let mut tick = start_tick - start_tick % step;
@@ -1302,11 +950,11 @@ fn rhythm_grid(
             let is_beat = position.ticks_into_beat == 0;
             let is_bar = is_beat && position.beat == 1;
             let color = if is_bar {
-                egui::Color32::from_gray(105)
+                header_color.gamma_multiply(0.45)
             } else if is_beat {
-                egui::Color32::from_gray(70)
+                ui.visuals().text_color().gamma_multiply(0.26)
             } else {
-                egui::Color32::from_gray(43)
+                header_color.gamma_multiply(0.12)
             };
             painter.line_segment(
                 [
@@ -1391,10 +1039,12 @@ fn rhythm_grid(
         }
     }
 
-    for note in expected {
+    let first =
+        expected.partition_point(|n| transport.effective_seconds_at_tick(n.tick) < window_start);
+    for note in &expected[first..] {
         let seconds = transport.effective_seconds_at_tick(note.tick);
-        if seconds < window_start || seconds > window_end {
-            continue;
+        if seconds > window_end || loop_region.is_some_and(|(_, end)| note.tick >= end) {
+            break;
         }
         let Some(lane) = lane_index(&lanes, note.drum_component) else {
             continue;
@@ -1405,6 +1055,7 @@ fn rhythm_grid(
             .drum_component
             .map(component_color)
             .unwrap_or(egui::Color32::from_gray(155));
+        let color = crate::readable(ui, color);
         let missed = expected_is_missed(note, results);
         if missed {
             let muted = color.gamma_multiply(0.45);
@@ -1459,7 +1110,7 @@ fn rhythm_grid(
         };
         let y = rect.top() + header_height + (lane as f32 + 0.5) * lane_height;
         let x = seconds_to_x(seconds);
-        let state_color = actual_result_color(result);
+        let state_color = crate::readable(ui, actual_result_color(result));
         painter.circle_filled(egui::pos2(x, y), 4.5, state_color);
         painter.circle_stroke(
             egui::pos2(x, y),
@@ -1480,9 +1131,9 @@ fn rhythm_grid(
             egui::pos2(hit_x, rect.top()),
             egui::pos2(hit_x, rect.bottom()),
         ],
-        egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(105, 220, 255)),
+        egui::Stroke::new(2.5_f32, ui.visuals().hyperlink_color),
     );
-    paint_visual_legend(&painter, rect, label_width);
+    paint_visual_legend(ui, &painter, rect, label_width);
 }
 
 fn actual_result_color(result: &PracticeResult) -> egui::Color32 {
@@ -1509,7 +1160,7 @@ fn expected_is_missed(note: &ExpectedNote, results: &[PracticeResult]) -> bool {
     })
 }
 
-fn paint_visual_legend(painter: &egui::Painter, rect: egui::Rect, label_width: f32) {
+fn paint_visual_legend(ui: &egui::Ui, painter: &egui::Painter, rect: egui::Rect, label_width: f32) {
     let items = [
         ("Extra", RESULT_EXTRA, false),
         ("Missed", RESULT_MISSED, false),
@@ -1523,7 +1174,7 @@ fn paint_visual_legend(painter: &egui::Painter, rect: egui::Rect, label_width: f
     let available = (rect.right() - grid_left - 16.0).max(1.0);
     let natural_width = items
         .iter()
-        .map(|(label, _, _)| label.len() as f32 * 6.2 + 25.0)
+        .map(|(label, _, _)| label.len() as f32 * 6.8 + 30.0)
         .sum::<f32>();
     let scale = (available / natural_width).min(1.0);
     let font = egui::FontId::proportional((12.0 * scale).max(9.0));
@@ -1533,14 +1184,11 @@ fn paint_visual_legend(painter: &egui::Painter, rect: egui::Rect, label_width: f
         egui::pos2(start_x - 6.0, rect.bottom() - 27.0),
         egui::pos2(rect.right() - 4.0, rect.bottom() - 4.0),
     );
-    painter.rect_filled(
-        legend_rect,
-        2.0,
-        egui::Color32::from_rgba_unmultiplied(15, 20, 29, 225),
-    );
+    painter.rect_filled(legend_rect, 2.0, ui.visuals().window_fill);
     let mut x = start_x;
     let y = legend_rect.center().y;
     for (label, color, outlined) in items {
+        let color = crate::readable(ui, color);
         let radius = (5.0 * scale).max(3.5);
         if outlined {
             painter.circle_stroke(
@@ -1556,9 +1204,9 @@ fn paint_visual_legend(painter: &egui::Painter, rect: egui::Rect, label_width: f
             egui::Align2::LEFT_CENTER,
             label,
             font.clone(),
-            egui::Color32::from_gray(205),
+            ui.visuals().text_color(),
         );
-        x += (label.len() as f32 * 6.2 + 25.0) * scale;
+        x += (label.len() as f32 * 6.8 + 30.0) * scale;
     }
 }
 
@@ -1677,6 +1325,8 @@ fn timeline_x(
 fn component_color(component: DrumComponent) -> egui::Color32 {
     match component {
         DrumComponent::Crash => egui::Color32::from_rgb(244, 104, 72),
+        DrumComponent::Crash2 => egui::Color32::from_rgb(255, 143, 119),
+        DrumComponent::RideBell => egui::Color32::from_rgb(255, 216, 110),
         DrumComponent::Ride => egui::Color32::from_rgb(235, 157, 63),
         DrumComponent::HiHat => egui::Color32::from_rgb(238, 205, 70),
         DrumComponent::HiHatOpen => egui::Color32::from_rgb(244, 218, 95),
@@ -1691,101 +1341,85 @@ fn component_color(component: DrumComponent) -> egui::Color32 {
 }
 
 fn practice_feedback_bar(app: &DrumApp, ui: &mut egui::Ui) {
-    let (Some(session), Some(transport)) = (&app.practice_session, &app.transport) else {
+    let (Some(session), Some(t)) = (&app.practice_session, &app.transport) else {
         return;
     };
-    let performance = PracticePerformance::from_session(session);
-    let target = session.current_target(transport.current_tick(), transport);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 90.0),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            egui::Frame::group(ui.style())
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.columns(3, |columns| {
-                        columns[0].weak("CURRENT");
-                        if let Some(target) = target {
-                            let names = target
-                                .notes
-                                .iter()
-                                .map(|note| {
-                                    note.drum_component
-                                        .map(|value| value.label().to_string())
-                                        .unwrap_or_else(|| format!("UNKNOWN {}", note.midi_note))
-                                })
-                                .collect::<Vec<_>>()
-                                .join(" + ");
-                            columns[0].label(egui::RichText::new(names).strong().size(22.0));
-                            columns[0].weak(if target.state == TargetState::Hittable {
-                                "NOW".to_string()
-                            } else {
-                                format!("in {:.2}s", target.time_until_seconds.max(0.0))
-                            });
-                        } else {
-                            columns[0].label("No active target");
-                        }
-
-                        columns[1].weak("LAST RESULT");
-                        if let Some(result) = &app.displayed_practice_result {
-                            show_last_result(&mut columns[1], result);
-                        } else {
-                            columns[1].label("Waiting for input...");
-                        }
-
-                        columns[2].weak("SESSION");
-                        columns[2].horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{:.1}% accuracy",
-                                        performance.accuracy_percent()
-                                    ))
-                                    .strong()
-                                    .size(20.0),
-                                );
-                                ui.label(format!(
-                                    "{} / {} finalized",
-                                    performance.correct_hits, performance.finalized_expected
-                                ));
-                            });
-                            ui.add_space(10.0);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(10.0, 4.0);
-                                let statistic = |text: String| {
-                                    egui::RichText::new(text)
-                                        .size(12.5)
-                                        .color(egui::Color32::from_gray(185))
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.label(statistic(format!(
-                                        "Correct {}",
-                                        performance.good_hits
-                                    )));
-                                    ui.label(statistic(format!(
-                                        "Early {}",
-                                        performance.early_hits
-                                    )));
-                                    ui.label(statistic(format!("Late {}", performance.late_hits)));
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(statistic(format!(
-                                        "Wrong Drum {}",
-                                        performance.wrong_drums
-                                    )));
-                                    ui.label(statistic(format!("Missed {}", performance.missed)));
-                                    ui.label(statistic(format!(
-                                        "Extra {}",
-                                        performance.ignored_extra_hits
-                                    )));
-                                });
-                            });
-                        });
-                    });
-                });
-        },
-    );
+    let stats = session.performance();
+    let target = app
+        .show_next
+        .then(|| session.current_target(t.current_tick(), t))
+        .flatten()
+        .filter(|target| {
+            app.active_loop_region()
+                .is_none_or(|(_, end)| target.tick < end)
+        });
+    ui.horizontal_wrapped(|ui| {
+        if app.show_next {
+            ui.label("Next hit");
+            let label = target
+                .as_ref()
+                .map(|chord| {
+                    chord
+                        .notes
+                        .iter()
+                        .map(|n| n.drum_component.map(|d| d.as_str()).unwrap_or("Unknown"))
+                        .collect::<Vec<_>>()
+                        .join(" + ")
+                })
+                .unwrap_or_else(|| "—".into());
+            let width = (ui.max_rect().width() * 0.32).clamp(105., 350.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 26.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    ui.add(egui::Label::new(egui::RichText::new(&label).strong()).truncate())
+                        .on_hover_text(label);
+                },
+            );
+            ui.separator();
+        }
+        ui.label("Accuracy");
+        let percent = if stats.finalized_expected == 0 {
+            "—".into()
+        } else {
+            format!("{:.1}%", stats.accuracy_percent())
+        };
+        ui.strong(percent).on_hover_text(format!(
+            "{} correct · {} missed · {} wrong · {} extra",
+            stats.correct_hits, stats.missed, stats.wrong_drums, stats.ignored_extra_hits
+        ));
+        ui.separator();
+        ui.label("Timing");
+        if let Some(hit) = session.pass_results().last() {
+            let text = match hit.kind {
+                PracticeResultKind::CorrectHit => {
+                    let ms = hit.timing_difference_micros.unwrap_or_default() as f64 / 1000.;
+                    if ms.abs() < 0.5 {
+                        "On time".into()
+                    } else {
+                        format!(
+                            "{:.0} ms {}",
+                            ms.abs(),
+                            if ms < 0. { "early" } else { "late" }
+                        )
+                    }
+                }
+                PracticeResultKind::WrongDrum => "Wrong drum".into(),
+                PracticeResultKind::Missed => "Missed".into(),
+                PracticeResultKind::Ignored => "Extra hit".into(),
+            };
+            ui.colored_label(crate::readable(ui, actual_result_color(hit)), text)
+                .on_hover_ui(|ui| show_last_result(ui, hit));
+        } else {
+            ui.label("—");
+        }
+        if app.metronome_enabled {
+            let pos = t.musical_position();
+            ui.separator();
+            ui.weak(format!("Bar {}  ·  Beat {}", pos.measure, pos.beat));
+        }
+    });
 }
 
 fn show_last_result(ui: &mut egui::Ui, result: &drums_core::PracticeResult) {
@@ -1935,82 +1569,7 @@ fn tendency_text(tendency: TimingTendency) -> String {
     }
 }
 
-fn metadata(ui: &mut egui::Ui, file: &MidiFile) {
-    ui.heading("MIDI FILE");
-    ui.separator();
-    egui::Grid::new("midi_file_metadata")
-        .num_columns(2)
-        .spacing([24.0, 4.0])
-        .show(ui, |ui| {
-            ui.label("Filename:");
-            ui.monospace(&file.filename);
-            ui.end_row();
-            ui.label("Format:");
-            ui.monospace(file.format.label());
-            ui.end_row();
-            ui.label("Tracks:");
-            ui.monospace(file.tracks.len().to_string());
-            ui.end_row();
-            ui.label("Timing:");
-            ui.monospace(timing_text(file.timing));
-            ui.end_row();
-            ui.label("Tempo:");
-            ui.monospace(
-                file.tempo_events
-                    .first()
-                    .map(|tempo| {
-                        format!(
-                            "{:.1} BPM{}",
-                            tempo.bpm(),
-                            if file.tempo_events.len() > 1 {
-                                " (tempo changes present)"
-                            } else {
-                                ""
-                            }
-                        )
-                    })
-                    .unwrap_or_else(|| "Not specified".to_string()),
-            );
-            ui.end_row();
-            ui.label("Time Signature:");
-            ui.monospace(
-                file.time_signature_events
-                    .first()
-                    .map(|signature| {
-                        format!(
-                            "{}/{}{}",
-                            signature.numerator,
-                            signature.denominator(),
-                            if file.time_signature_events.len() > 1 {
-                                " (changes present)"
-                            } else {
-                                ""
-                            }
-                        )
-                    })
-                    .unwrap_or_else(|| "Not specified".to_string()),
-            );
-            ui.end_row();
-            ui.label("Duration:");
-            ui.monospace(
-                file.duration_seconds
-                    .map(duration_text)
-                    .unwrap_or_else(|| "Not available".to_string()),
-            );
-            ui.end_row();
-        });
-}
-
-fn timing_text(timing: MidiTiming) -> String {
-    match timing {
-        MidiTiming::TicksPerQuarter(ticks) => format!("{ticks} ticks per quarter note"),
-        MidiTiming::Timecode {
-            frames_per_second,
-            ticks_per_frame,
-        } => format!("SMPTE: {frames_per_second} fps, {ticks_per_frame} ticks/frame"),
-    }
-}
-fn duration_text(seconds: f64) -> String {
+pub(crate) fn duration_text(seconds: f64) -> String {
     format!(
         "{:02}:{:02}",
         (seconds / 60.0).floor() as u64,
@@ -2018,17 +1577,10 @@ fn duration_text(seconds: f64) -> String {
     )
 }
 
-fn time_text(seconds: f64) -> String {
-    format!(
-        "{:02}:{:05.2}",
-        (seconds / 60.0).floor() as u64,
-        seconds % 60.0
-    )
-}
-
 #[cfg(test)]
-mod phase5_visual_tests {
+mod timeline_tests {
     use super::*;
+    use drums_core::MidiTiming;
 
     fn expected_note(component: Option<DrumComponent>, tick: u64) -> ExpectedNote {
         ExpectedNote {

@@ -10,8 +10,18 @@ use crate::{DrumApp, View};
 
 pub fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
     if !app.connected {
-        ui.heading("SETUP WIZARD");
-        ui.label("Connect a MIDI input device to begin.");
+        ui.add_space(18.0);
+        ui.heading("Set up your kit");
+        ui.label("Plug in your kit, choose its MIDI input above and select Connect.");
+        ui.label("The setup wizard will ask you to play each pad. You can skip any you don’t use.");
+        ui.add_space(16.0);
+        ui.separator();
+        ui.add_space(12.0);
+        ui.strong("Practice without a kit");
+        ui.label("Import a MIDI lesson or audio recording to start practicing.");
+        if ui.button("+ Add track").clicked() {
+            app.imports.open();
+        }
         return;
     }
     let device = app
@@ -373,6 +383,10 @@ fn component_instruction(component: DrumComponent) -> String {
         DrumComponent::HiHatPedalPosition => {
             "Move the hi-hat pedal from fully open to fully closed.".into()
         }
+        DrumComponent::Crash => "Hit your first crash. You can add a second crash later.".into(),
+        DrumComponent::Ride => "Hit the main playing area (bow) of your ride.".into(),
+        DrumComponent::Crash2 => "Hit your second crash, or skip to use one Crash target.".into(),
+        DrumComponent::RideBell => "Hit the ride bell, or skip to use one Ride target.".into(),
         _ => format!("Hit the {} on your kit.", component.label()),
     }
 }
@@ -428,9 +442,11 @@ fn last_input_panel(
 fn wizard_target_circles(ui: &mut egui::Ui, target: Option<DrumComponent>) {
     ui.add_space(10.0);
     ui.strong("DRUM KIT");
-    const ORDER: [DrumComponent; 8] = [
+    const ORDER: [DrumComponent; 10] = [
         DrumComponent::Crash,
+        DrumComponent::Crash2,
         DrumComponent::Ride,
+        DrumComponent::RideBell,
         DrumComponent::HiHat,
         DrumComponent::Snare,
         DrumComponent::Kick,

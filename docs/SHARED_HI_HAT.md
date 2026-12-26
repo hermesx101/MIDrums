@@ -87,5 +87,4 @@ compatibility, wizard flow, lesson roles and scoring. The sanitized fixtures
 replay measured captures with 15 closed stick hits, 16 open stick hits and
 10 foot hits (including one in the closed-state capture).
 
-Two crash cymbals currently remain aliases of one logical Crash. Separate
-Crash 1 / Crash 2 exercise targets are a different feature request.
+For separate cymbal targets, see [Separate cymbals](../README.md#separate-cymbals).

@@ -71,7 +71,10 @@ impl PracticePerformance {
 
     pub fn from_session_with_config(session: &PracticeSession, config: PerformanceConfig) -> Self {
         let mut per_component = BTreeMap::new();
-        for expected in session.expected() {
+        for (index, expected) in session.expected().iter().enumerate() {
+            if session.is_optional(index) {
+                continue;
+            }
             if let Some(component) = expected.drum_component {
                 per_component
                     .entry(component)

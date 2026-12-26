@@ -30,9 +30,9 @@ impl ResetConfirmation {
 }
 
 pub(crate) fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
-    ui.heading("PREFERENCES");
+    ui.heading("Settings");
     ui.add_space(10.0);
-    ui.strong("APPEARANCE");
+    ui.strong("Appearance");
     ui.add_space(4.0);
 
     let mut appearance_changed = false;
@@ -67,12 +67,16 @@ pub(crate) fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
 
                     ui.label("Accent Colour");
                     ui.horizontal(|ui| {
-                        ui.colored_label(app.accent_color(), "●");
+                        let (swatch, _) =
+                            ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(swatch.center(), 7.0, app.accent_color());
                         egui::ComboBox::from_id_salt("accent_colour_preference")
                             .width(125.0)
                             .selected_text(app.accent_colour.label())
                             .show_ui(ui, |ui| {
                                 for value in [
+                                    AccentColour::Apricot,
                                     AccentColour::Blue,
                                     AccentColour::Teal,
                                     AccentColour::Purple,
@@ -121,7 +125,7 @@ pub(crate) fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
     show_audio_preferences(app, ui);
 
     ui.add_space(18.0);
-    ui.strong("DATA");
+    ui.strong("Data");
     ui.add_space(4.0);
     egui::Frame::group(ui.style())
         .inner_margin(egui::Margin::symmetric(12, 9))
@@ -147,7 +151,7 @@ pub(crate) fn show(app: &mut DrumApp, ui: &mut egui::Ui) {
 
 fn show_audio_preferences(app: &mut DrumApp, ui: &mut egui::Ui) {
     ui.add_space(18.0);
-    ui.strong("AUDIO OUTPUT");
+    ui.strong("Audio output");
     ui.add_space(4.0);
 
     let available_devices = app.audio_output.available_devices().to_vec();
@@ -298,6 +302,31 @@ fn show_audio_preferences(app: &mut DrumApp, ui: &mut egui::Ui) {
             Err(error) => format!("Could not play test audio: {error}"),
         };
     }
+    ui.horizontal_wrapped(|ui| {
+        use practice_settings::Quality;
+        ui.label("Transcription quality");
+        egui::ComboBox::from_id_salt("transcription_quality")
+            .selected_text(app.quality.label())
+            .show_ui(ui, |ui| {
+                for quality in [Quality::Fast, Quality::Balanced, Quality::Enhanced] {
+                    settings_changed |= ui
+                        .selectable_value(&mut app.quality, quality, quality.label())
+                        .changed();
+                }
+            });
+        ui.weak(match app.quality {
+            Quality::Fast => "Fastest local drum hit detection (CPU/ONNX)",
+            Quality::Balanced => "Improved local detection with adaptive thresholding",
+            Quality::Enhanced => {
+                if crate::stems::has_pro_runtime() {
+                    "GPU drumless backing + 6-stem DrumSep + variable tempo map"
+                } else {
+                    "Also checks isolated drums and creates a backing mix. Requires Demucs."
+                }
+            }
+        });
+    });
+    crate::removal_ui::chart_info(ui);
     if settings_changed {
         match app.save_practice_settings() {
             Ok(()) => {}

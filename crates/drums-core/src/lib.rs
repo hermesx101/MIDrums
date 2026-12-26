@@ -5,6 +5,7 @@
 //! GUI dependency, keeping behavior testable and reusable by the desktop app.
 
 pub mod audio_sync;
+pub mod coach;
 pub mod mapping;
 pub mod midi;
 pub mod notation;

@@ -22,7 +22,7 @@ pub use wizard::{DetectedHit, SetupWizard, SetupWizardState};
 
 /// The drum components supported by the initial setup wizard, in the order the
 /// wizard walks through them.
-pub const SUPPORTED_COMPONENTS: [DrumComponent; 11] = [
+pub const SUPPORTED_COMPONENTS: [DrumComponent; 13] = [
     DrumComponent::Crash,
     DrumComponent::Ride,
     DrumComponent::HiHat,
@@ -34,6 +34,8 @@ pub const SUPPORTED_COMPONENTS: [DrumComponent; 11] = [
     DrumComponent::HiTom,
     DrumComponent::MidTom,
     DrumComponent::LowTom,
+    DrumComponent::Crash2,
+    DrumComponent::RideBell,
 ];
 
 /// A physical drum component of a kit.
@@ -50,13 +52,17 @@ pub enum DrumComponent {
     HiTom,
     MidTom,
     LowTom,
+    Crash2,
+    RideBell,
 }
 
 impl DrumComponent {
-    /// All supported components, in wizard order.
-    pub const ALL: [DrumComponent; 10] = [
+    /// Playable components, in timeline order.
+    pub const ALL: [DrumComponent; 12] = [
         DrumComponent::Crash,
+        DrumComponent::Crash2,
         DrumComponent::Ride,
+        DrumComponent::RideBell,
         DrumComponent::HiHat,
         DrumComponent::HiHatOpen,
         DrumComponent::HiHatPedal,
@@ -71,7 +77,9 @@ impl DrumComponent {
     pub fn label(self) -> &'static str {
         match self {
             DrumComponent::Crash => "CRASH",
+            DrumComponent::Crash2 => "CRASH 2",
             DrumComponent::Ride => "RIDE",
+            DrumComponent::RideBell => "RIDE BELL",
             DrumComponent::HiHat => "HI-HAT CLOSED",
             DrumComponent::HiHatOpen => "HI-HAT OPEN",
             DrumComponent::HiHatPedal => "HI-HAT PEDAL",
@@ -123,7 +131,9 @@ impl DrumComponent {
     pub fn as_str(self) -> &'static str {
         match self {
             DrumComponent::Crash => "Crash",
+            DrumComponent::Crash2 => "Crash 2",
             DrumComponent::Ride => "Ride",
+            DrumComponent::RideBell => "Ride Bell",
             DrumComponent::HiHat => "Hi-Hat",
             DrumComponent::HiHatOpen => "Hi-Hat Open",
             DrumComponent::HiHatPedal => "Hi-Hat Pedal",
@@ -143,7 +153,9 @@ impl std::str::FromStr for DrumComponent {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "Crash" => Ok(Self::Crash),
+            "Crash 2" => Ok(Self::Crash2),
             "Ride" => Ok(Self::Ride),
+            "Ride Bell" => Ok(Self::RideBell),
             "Hi-Hat" => Ok(Self::HiHat),
             "Hi-Hat Open" => Ok(Self::HiHatOpen),
             "Hi-Hat Pedal" => Ok(Self::HiHatPedal),
