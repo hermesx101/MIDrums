@@ -1,6 +1,6 @@
 # Audio processing in MI Drums
 
-This guide covers the 1.2.0 preview. MIDI practice and editing work without downloading any models. Audio processing runs locally. First use needs internet access for tools and model files.
+This guide covers MI Drums 1.2.0. MIDI practice and editing work without downloading any models. Audio processing runs locally. First use needs internet access for tools and model files.
 
 ## Generate a drum chart
 

@@ -4,15 +4,13 @@ MI Drums is a native desktop MIDI drum practice application for electronic drum 
 
 MI Drums runs locally and does not require a server or cloud account.
 
-[Download the Windows preview](https://github.com/hermesx101/MIDrums/releases/tag/v1.2.0-dev.2) | [Stable release](https://github.com/hermesx101/MIDrums/releases/latest) | [User guide](docs/GUIDE.md)
+[Download MI Drums 1.2.0 for Windows](https://github.com/hermesx101/MIDrums/releases/tag/v1.2.0) | [User guide](docs/GUIDE.md)
 
 ![MIDrums Timeline](docs/images/practice-timeline.png)
 
 ![MIDrums Sheet Music](docs/images/sheet-music.png)
 
 ## Features
-
-These features are available in the 1.2.0 preview.
 
 - MIDI device detection and live MIDI Monitor
 - Guided Setup Wizard and Drum Mapping
@@ -52,6 +50,6 @@ MIDI and backing files stay where you imported them. Use **Track Library > Show 
 
 ## Download
 
-Extract the [Windows x64 preview ZIP](https://github.com/hermesx101/MIDrums/releases/download/v1.2.0-dev.2/MI-Drums-1.2.0-dev.2-windows.zip) and run `MI-Drums.exe`. The build is unsigned.
+Extract the [Windows x64 ZIP](https://github.com/hermesx101/MIDrums/releases/download/v1.2.0/MI-Drums-1.2.0-windows.zip) and run `MI-Drums.exe`. The build is unsigned.
 
 [Release notes](docs/RELEASE_NOTES.md) | [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md)

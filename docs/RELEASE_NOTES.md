@@ -1,8 +1,8 @@
-# MI Drums 1.2.0-dev.2
+# MI Drums 1.2.0
 
-This preview brings audio import, editable drum charts and optional GPU processing to MI Drums. Existing MIDI practice works without the AI tools.
+MI Drums 1.2.0 brings audio import, editable drum charts and optional GPU processing to MI Drums. Existing MIDI practice works without the AI tools.
 
-## Changes since the first preview
+## Audio settings and kit support
 
 - MI Drums finds Pro in its local app folder. Older drive-root installations need one approval in Settings. `MI_DRUMS_HOME` remains an optional override.
 - Audio settings show CPU or GPU availability and the last device used by each stage. A CUDA system can still run hit detection on CPU.
@@ -25,7 +25,7 @@ This preview brings audio import, editable drum charts and optional GPU processi
 
 ## Processing modes and requirements
 
-The Windows x64 download is about **4.2 MiB** (9 MiB unpacked executable). Standard processing runs on CPU. Only the optional Pro setup supports NVIDIA acceleration.
+The Windows x64 download is about **4.3 MiB** (9 MiB unpacked executable). Standard processing runs on CPU. Only the optional Pro setup supports NVIDIA acceleration.
 
 | Feature | What it does | Approx. installed tools and models |
 | --- | --- | ---: |
@@ -38,7 +38,7 @@ The Windows x64 download is about **4.2 MiB** (9 MiB unpacked executable). Stand
 
 These are measured disk sizes on one Windows installation. Modes share files, so avoid adding the rows together. Allow extra space for downloads, temporary files and saved audio. As a starting point, leave 2 GiB free for standard Enhanced or drum removal and 8 GiB for Pro. Longer recordings can need more.
 
-Standard Windows setup downloads Python and models on first use. Pro requires a separately prepared environment. CUDA acceleration needs a compatible NVIDIA GPU and driver. We tested an RTX 3050 Laptop GPU (4 GB VRAM), driver 621.01 and PyTorch and torchaudio 2.7.1+cu126 (CUDA 12.6). Minimum RAM and VRAM remain unverified. ADTOF ran on CPU. MI Drums detects `%LOCALAPPDATA%\MI-Drums\Pro` automatically. Check CPU and GPU use in Settings. See the [guide](https://github.com/hermesx101/MIDrums/blob/v1.2.0-dev.2/docs/GUIDE.md#optional-pro-runtime) for the GPU check.
+Standard Windows setup downloads Python and models on first use. Pro requires a separately prepared environment. CUDA acceleration needs a compatible NVIDIA GPU and driver. We tested an RTX 3050 Laptop GPU (4 GB VRAM), driver 621.01 and PyTorch and torchaudio 2.7.1+cu126 (CUDA 12.6). Minimum RAM and VRAM remain unverified. ADTOF ran on CPU. MI Drums detects `%LOCALAPPDATA%\MI-Drums\Pro` automatically. Check CPU and GPU use in Settings. See the [guide](https://github.com/hermesx101/MIDrums/blob/v1.2.0/docs/GUIDE.md#optional-pro-runtime) for the GPU check.
 
 ## Import and runtime safeguards
 
@@ -49,7 +49,7 @@ Standard Windows setup downloads Python and models on first use. Pro requires a 
 
 The Windows dependency tree still includes [paste](https://rustsec.org/advisories/RUSTSEC-2024-0436.html) and [ttf-parser](https://rustsec.org/advisories/RUSTSEC-2026-0192.html), both marked unmaintained. Other targets still lock quick-xml 0.30.0 ([0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html), [0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html)). The Windows build excludes this version. Optional Python environments and third-party weights require separate review.
 
-## Preview limitations
+## Known limitations
 
 - Check draft cymbals, ghost notes and fills before scoring a performance. Exported timing can drift after the last tracked beat. The synthetic benchmark does not exercise the full Enhanced pipeline.
 - The optional ADTOF model is for noncommercial use only. Review each model's licence before using or distributing it. Audio processing runs locally. Online search and first-use downloads require a network connection.

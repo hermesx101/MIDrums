@@ -2,14 +2,14 @@
 
 All notable changes to MI Drums are documented in this file.
 
-## 1.2.0-dev.2
+## 1.2.0
 
 - MI Drums finds Pro in its local app folder. Older drive-root installations need one approval in Settings. `MI_DRUMS_HOME` remains an optional override.
 - Audio settings show CPU or GPU availability and the last device used by each stage. A CUDA system can still run hit detection on CPU.
 - **Settings > Storage locations** shows the loaded chart, backing file, preferences, kit mappings, history, audio cache and Pro runtime. Open folders or copy paths directly.
 - Practice now scores separate open hi-hat and pedal notes correctly. Kits with one hi-hat input keep grouped scoring.
 
-## 1.2.0-dev
+### Import safeguards
 
 - Updated ZIP, URL and rustix dependencies. Restricted FFmpeg input protocols to local files.
 
@@ -29,7 +29,7 @@ All notable changes to MI Drums are documented in this file.
 
 ### Processing modes and requirements
 
-The Windows x64 download is about **4.2 MiB** (9 MiB unpacked executable). Standard processing runs on CPU. Only the optional Pro setup supports NVIDIA acceleration.
+The Windows x64 download is about **4.3 MiB** (9 MiB unpacked executable). Standard processing runs on CPU. Only the optional Pro setup supports NVIDIA acceleration.
 
 | Feature | What it does | Approx. installed tools and models |
 | --- | --- | ---: |
@@ -44,7 +44,7 @@ These are measured disk sizes on one Windows installation. Modes share files, so
 
 Standard Windows setup downloads Python and models on first use. Pro requires a separately prepared environment. CUDA acceleration needs a compatible NVIDIA GPU and driver. We tested an RTX 3050 Laptop GPU (4 GB VRAM), driver 621.01 and PyTorch and torchaudio 2.7.1+cu126 (CUDA 12.6). Minimum RAM and VRAM remain unverified. ADTOF ran on CPU. See the [guide](docs/GUIDE.md#optional-pro-runtime) for the package list and GPU check.
 
-### Preview limitations
+### Known limitations
 
 - Check draft cymbals, ghost notes and fills before scoring a performance. Exported timing can drift after the last tracked beat. The synthetic benchmark does not exercise the full Enhanced pipeline.
 - The optional ADTOF model is for noncommercial use only. Review each model's licence before using or distributing it. Audio processing runs locally. Online search and first-use downloads require a network connection.

@@ -1,6 +1,6 @@
 # MI Drums release procedure
 
-This historical checklist describes the v1.1.0 Windows package. For current preview builds, update the version and include the user guides and changelog. GitHub Releases
+This historical checklist describes the v1.1.0 Windows package. For current builds, update the version and include the user guides and changelog. GitHub Releases
 is the distribution mechanism. The repository deliberately has no installer, updater, CDN, or
 automatic publishing workflow.
 

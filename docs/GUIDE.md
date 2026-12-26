@@ -2,10 +2,9 @@
 
 Practice on an electronic drum kit with a scrolling timeline or sheet music. MI Drums listens to your MIDI hits, shows which ones landed early or late, and lets you loop the bars that need work.
 
-[Download for Windows](https://github.com/hermesx101/MIDrums/releases/tag/v1.2.0-dev.2) · [Quick start](#quick-start) · [Track search](#find-tracks) · [Audio tools](#choosing-a-transcription-mode) · [CUDA setup](#optional-pro-runtime)
+[Download for Windows](https://github.com/hermesx101/MIDrums/releases/tag/v1.2.0) · [Quick start](#quick-start) · [Track search](#find-tracks) · [Audio tools](#choosing-a-transcription-mode) · [CUDA setup](#optional-pro-runtime)
 
-> **1.2.0-dev.2 preview**
-> This README covers the development build. The latest published release may have fewer features. See the [release notes](RELEASE_NOTES.md) for changes, known limitations and contributor credits.
+See the [release notes](RELEASE_NOTES.md) for changes, known limitations and contributor credits.
 
 ## Quick start
 
@@ -17,7 +16,7 @@ Practice on an electronic drum kit with a scrolling timeline or sheet music. MI 
 
 ![Practice timeline with MIDI hit feedback](images/practice-timeline.png)
 
-## What's new in the preview
+## What's new in 1.2.0
 
 | Goal | Start here |
 | --- | --- |
@@ -58,7 +57,7 @@ For audio alone, choose **Free play** to play along immediately. For notation an
 
 ### Choosing a transcription mode
 
-The Windows x64 preview download is about **4.2 MiB** (9 MiB unpacked executable). Standard processing runs on CPU. Only the optional Pro setup supports NVIDIA acceleration.
+The Windows x64 download is about **4.3 MiB** (9 MiB unpacked executable). Standard processing runs on CPU. Only the optional Pro setup supports NVIDIA acceleration.
 
 | Feature | What it does | Approx. installed tools and models |
 | --- | --- | ---: |
@@ -148,7 +147,7 @@ Once the required models are cached, processing works offline. If setup fails, c
 
 Pro is a separate Python environment used by the same app. The Windows ZIP excludes Python, CUDA libraries and model weights. Automatic setup installs the standard CPU tools only.
 
-For GPU acceleration, use a CUDA-capable NVIDIA GPU, a driver compatible with the PyTorch CUDA build and matching CUDA builds of PyTorch and torchaudio. The preview was tested on an RTX 3050 Laptop GPU with 4 GB VRAM and driver 621.01. Minimum RAM and VRAM have not been established.
+For GPU acceleration, use a CUDA-capable NVIDIA GPU, a driver compatible with the PyTorch CUDA build and matching CUDA builds of PyTorch and torchaudio. MI Drums was tested on an RTX 3050 Laptop GPU with 4 GB VRAM and driver 621.01. Minimum RAM and VRAM have not been established.
 
 | Component | Tested configuration |
 | --- | --- |
