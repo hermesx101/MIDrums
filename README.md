@@ -1,47 +1,43 @@
 # MI Drums
 
-Practice with an electronic drum kit on Windows. Follow a scrolling timeline or sheet music, see which hits landed early or late, and repeat difficult bars. MIDI practice works offline without an account.
+MI Drums is a native desktop MIDI drum practice application for electronic drum kits. It turns Standard MIDI Files into playable exercises and provides real-time timing, accuracy, and performance feedback.
 
-[Stable download](https://github.com/hermesx101/MIDrums/releases/latest) · [1.2.0 preview](https://github.com/hermesx101/MIDrums/releases/tag/v1.2.0-dev) · [Preview guide](https://github.com/hermesx101/MIDrums/blob/v1.2.0-dev/docs/GUIDE.md)
+MI Drums runs locally and does not require a server or cloud account.
 
-![MI Drums practice timeline](docs/images/practice-timeline.png)
+![MIDrums Timeline](docs/images/practice-timeline.png)
+
+![MIDrums Sheet Music](docs/images/sheet-music.png)
 
 ## Features
 
-- Connect a kit, check input in MIDI Monitor and map pads with the Setup Wizard. The preview supports pedal position for kits that share open and closed hi-hat notes.
-- Import MIDI, set the tempo and count-in, and practice with a metronome or backing track.
-- Review missed notes, wrong drums and timing in Performance Analysis. Compare sessions in Progress.
-
-### In the 1.2.0 preview
-
-- **Find tracks** searches Songsterr in your browser. Optionally match the title and artist with Apple. Drop MIDI, audio, folders or ZIP packs into the library.
-- **Generate MIDI** creates a local draft from audio. Edit imported or generated notes and export a copy. Check cymbals, fills and timing by ear before scoring.
-- **Remove drums** creates a backing mix. Switch between it and the original while following the waveform.
-- **Practice** adds independent Crash 2 and Ride Bell scoring, compact notation, daily routines, Focus mode and automatic tempo increases. Each loop clears old hit markers and keeps session totals.
-- Choose a light, dark or system theme, accent colour and UI scale. Track options let you rename or remove an entry without deleting the source.
-
-![MI Drums sheet music](docs/images/sheet-music.png)
+- MIDI device detection and live MIDI Monitor
+- Guided Setup Wizard and Drum Mapping
+- Multiple MIDI inputs per logical drum
+- Closed/open hi-hat and pedal mapping
+- Optional [pedal-position hi-hat mode](SHARED_HI_HAT.md) for kits with shared open/closed stick notes
+- MIDI Track Library and MIDI import
+- Practice mode with tempo, count-in, loops, and lookahead
+- Real-time Timeline and drum feedback
+- Generated drum Sheet Music
+- Metronome and selectable audio output
+- Optional backing tracks
+- Correct, Early, Late, Wrong Drum, Missed, and Extra feedback
+- Session statistics, Performance Analysis, and Progress tracking
+- Customizable theme, accent colour, and UI scale
+- Reset All Data
 
 ## Requirements
 
-Windows x64, a MIDI-capable electronic kit for live scoring and an audio output for playback. Scoring uses a MIDI chart. Online search and first-time model downloads require internet access. Some audio formats need FFmpeg.
+- Windows x86_64 (currently tested platform)
+- A MIDI-capable electronic drum kit for live practice
+- An audio output device for metronome, test audio, and backing tracks
+- Standard MIDI Files (`.mid` / `.midi`) for practice
 
-| Preview feature | Approximate extra disk space | Processing |
-| --- | ---: | --- |
-| MIDI practice, editing and search | None | No AI tools |
-| Fast or Balanced (default) | 150 MiB shared | CPU |
-| Remove drums | 1.62 GiB | CPU |
-| Enhanced | 1.65 GiB including drum removal | CPU |
-| Optional Pro runtime | 6.1 GiB | CPU or NVIDIA CUDA |
+## Download
 
-Standard tools install on first use without a separate Python installation. Allow extra space for downloads and recordings. Pro adds six-part drum analysis and beat tracking. Set `MI_DRUMS_HOME` to a trusted runtime folder. GPU acceleration requires a compatible NVIDIA driver and matching CUDA builds of PyTorch and torchaudio. Tested on an RTX 3050 Laptop (4 GB VRAM) with CUDA 12.6. Minimum RAM and VRAM are unverified. [Setup and GPU check](https://github.com/hermesx101/MIDrums/blob/v1.2.0-dev/docs/GUIDE.md#optional-pro-runtime)
+Download the latest Windows release from the **Releases** page.
 
-Audio processing stays local. Online search sends your query to the selected service. The optional [ADTOF transcription model](https://huggingface.co/thebluescreen/adtof-drums-onnx/blob/main/NOTICE.md) is for **noncommercial use only**.
+MI Drums is distributed as a portable ZIP. Extract it and run:
 
-## Download and play
-
-1. Open [Releases](https://github.com/hermesx101/MIDrums/releases). Run the stable Windows executable or extract the preview ZIP and run `MI-Drums.exe`.
-2. Connect the kit, select its MIDI input and run **Setup Wizard**.
-3. Import a MIDI file in **Track Library**, choose **Practice** and press **Play**.
-
-[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE)
+```text
+MI-Drums.exe
