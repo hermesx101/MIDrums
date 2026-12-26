@@ -80,8 +80,9 @@ pub(crate) fn show(app: &DrumApp, ui: &mut egui::Ui) {
     let temp = std::env::temp_dir();
     location(ui, "Temporary files (system folder)", &temp, &temp);
     ui.add_space(8.);
+    stems::runtime::show(ui);
     if let Some(root) = stems::pro_runtime_dir() {
-        location(ui, "Pro runtime (MI_DRUMS_HOME)", &root, &root);
+        location(ui, "Pro runtime", &root, &root);
         let packages = root.join("venv");
         location(ui, "Pro Python and CUDA packages", &packages, &packages);
         if !stems::has_pro_runtime() {
@@ -93,6 +94,6 @@ pub(crate) fn show(app: &DrumApp, ui: &mut egui::Ui) {
         ui.weak("Model caches use models, torch and hf in the Pro folder. These paths do not confirm GPU availability.");
     } else {
         ui.strong("Pro runtime and CUDA");
-        ui.weak("No absolute MI_DRUMS_HOME path set. Standard setup downloads CPU tools only. For CUDA, install Pro separately and set MI_DRUMS_HOME to its trusted folder before launch.");
+        ui.weak("Standard setup uses CPU. Install Pro in the MI-Drums folder under Local AppData, or use a trusted custom installation.");
     }
 }

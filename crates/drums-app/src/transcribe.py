@@ -144,6 +144,8 @@ def model(folder):
     options = ort.SessionOptions()
     options.intra_op_num_threads = min(4, max(1, (os.cpu_count() or 2) // 2))
     providers = ort.get_available_providers()
+    if os.environ.get("MI_DRUMS_DEVICE") == "cpu":
+        providers = ["CPUExecutionProvider"]
     chosen = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in providers] or ["CPUExecutionProvider"]
     return ort.InferenceSession(str(path), options, providers=chosen)
 
@@ -295,6 +297,7 @@ def separate_drum_kit_6stem(drums_path):
         data = np.repeat(data, 2, axis=1)
     elif data.shape[1] > 2:
         data = data[:, :2]
+    print("MI_DEVICE kit", device, flush=True)
     stems = engine.separate(data, sample_rate=sr)
     out = {}
     for name, arr in stems.items():
@@ -433,6 +436,7 @@ def track_beats(audio_path, values, duration):
         device = select_device()
         print(f"Tracking beats and downbeats ({device.upper()})", flush=True)
         f2b = File2Beats(checkpoint_path="final0", device=device, dbn=False)
+        print("MI_DEVICE beats", device, flush=True)
         beats, downbeats = f2b(str(audio_path))
         beats = np.asarray(beats, dtype=np.float64)
         downbeats = np.asarray(downbeats, dtype=np.float64)
@@ -444,6 +448,7 @@ def track_beats(audio_path, values, duration):
     except Exception as exc:
         print(f"Beat This! unavailable ({exc}); using autocorrelation tempo", flush=True)
 
+    print("MI_DEVICE beats cpu", flush=True)
     bpm = tempo(values, refine=True)
     bpm, phase = backbeat(values, bpm)
     period = 60.0 / bpm
@@ -611,6 +616,8 @@ def main():
 
     with open_audio(source) as wav_source:
         session = model(folder)
+        provider = session.get_providers()[0]
+        print("MI_DEVICE hits", "cuda" if provider == "CUDAExecutionProvider" else "cpu", flush=True)
         if mode == "Enhanced" and drums and drums.is_file():
             hits, values, duration = transcribe_ensemble_pro(wav_source, drums, session, use_6stem=True)
         else:

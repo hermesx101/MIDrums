@@ -2,9 +2,9 @@
 
 Practice on an electronic drum kit with a scrolling timeline or sheet music. MI Drums listens to your MIDI hits, shows which ones landed early or late, and lets you loop the bars that need work.
 
-[Download for Windows](https://github.com/hermesx101/MIDrums/releases/tag/v1.2.0-dev) · [Quick start](#quick-start) · [Track search](#find-tracks) · [Audio tools](#choosing-a-transcription-mode) · [CUDA setup](#optional-pro-runtime)
+[Download for Windows](https://github.com/hermesx101/MIDrums/releases/tag/v1.2.0-dev.2) · [Quick start](#quick-start) · [Track search](#find-tracks) · [Audio tools](#choosing-a-transcription-mode) · [CUDA setup](#optional-pro-runtime)
 
-> **1.2.0-dev preview**
+> **1.2.0-dev.2 preview**
 > This README covers the development build. The latest published release may have fewer features. See the [release notes](RELEASE_NOTES.md) for changes, known limitations and contributor credits.
 
 ## Quick start
@@ -159,7 +159,11 @@ For GPU acceleration, use a CUDA-capable NVIDIA GPU, a driver compatible with th
 | Beat and downbeat tracking | beat-this 1.1.0 for Balanced and Enhanced |
 | Hit detection | ADTOF with ONNX Runtime 1.22.1 on CPU in this setup |
 
-Set `MI_DRUMS_HOME` to the folder containing `venv\Scripts\python.exe` before launching the app. Use an absolute path to a trusted environment. Automatic drive detection has been removed. A detected interpreter takes priority over standard setup, even if packages are missing. Pro caches models under the runtime folder. Allow internet access for first-use downloads.
+MI Drums detects a Pro environment under `%LOCALAPPDATA%\MI-Drums\Pro` or `%LOCALAPPDATA%\MI-Drums\MI-Drums-Runtime`. Older `C:\MI-Drums-Runtime` and `D:\MI-Drums-Runtime` installations appear in Settings for one-time approval. Only trust installations you control. The selected folder is saved in `%LOCALAPPDATA%\MI-Drums\runtime-path.txt`. An absolute `MI_DRUMS_HOME` overrides discovery.
+
+Open **Settings > Storage locations** to check the active runtime and device. The check runs in the background. Supported stages prefer CUDA when available. Hit detection can still use CPU. After processing, Settings shows the last device reported by each stage in this session.
+
+Pro caches models under the runtime folder. Allow internet access for first-use downloads.
 
 From the extracted app folder, adjust the first line in PowerShell, check the environment, then run the app in the same session. The setting lasts for this session.
 

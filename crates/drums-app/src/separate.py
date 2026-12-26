@@ -113,6 +113,7 @@ def _apply_demucs_v4_chunked(model, wav, device):
             except RuntimeError as exc2:
                 if "out of memory" not in str(exc2).lower():
                     raise
+                print("MI_DEVICE mix cpu", flush=True)
                 print("Falling back to CPU for separation", flush=True)
                 torch.cuda.empty_cache()
                 model.to("cpu")
@@ -230,6 +231,7 @@ def separate(source, drumless_dest, drums_dest=None):
     drumless_dest = Path(drumless_dest)
     drums_dest = Path(drums_dest) if drums_dest else drumless_dest.with_suffix(".drums.flac")
     device = select_device()
+    print("MI_DEVICE mix", device.type, flush=True)
     tmp_clean = drumless_dest.with_name(f".{drumless_dest.stem}.{os.getpid()}.tmp")
     tmp_drums = drums_dest.with_name(f".{drums_dest.stem}.{os.getpid()}.tmp")
     try:
@@ -247,6 +249,7 @@ def separate(source, drumless_dest, drums_dest=None):
                     separate_with_demucs_v4(wav_path, tmp_clean, tmp_drums, device, model_name)
                 except Exception as exc:
                     print(f"Demucs v4 unavailable ({exc}); falling back to Hybrid Demucs", flush=True)
+                    print("MI_DEVICE mix", device.type, flush=True)
                     separate_with_torchaudio_hdemucs(wav_path, tmp_clean, tmp_drums, device)
             else:
                 separate_with_torchaudio_hdemucs(wav_path, tmp_clean, tmp_drums, device)

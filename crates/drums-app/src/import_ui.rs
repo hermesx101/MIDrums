@@ -446,7 +446,7 @@ fn disclaimer(ui: &mut egui::Ui, quality: Quality) {
     ui.label("AI estimates can miss hits or choose the wrong drum. Review the MIDI before using it for scoring.");
     ui.weak(if crate::stems::has_pro_runtime() {
         if quality == Quality::Enhanced {
-            "GPU Pro mode: creates drumless backing, 6 kit stems, real velocities, and variable tempo map."
+            "Pro mode: creates drumless backing, 6 kit stems, real velocities, and variable tempo map."
         } else {
             "Fast and Balanced skip drum removal. Choose Enhanced for drumless backing + 6-stem transcription."
         }

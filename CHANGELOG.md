@@ -2,9 +2,16 @@
 
 All notable changes to MI Drums are documented in this file.
 
-## 1.2.0 development preview
+## 1.2.0-dev.2
 
-- Updated ZIP, URL and rustix dependencies. Restricted FFmpeg input protocols to local files. Pro now requires an explicit absolute `MI_DRUMS_HOME` path.
+- MI Drums finds Pro in its local app folder. Older drive-root installations need one approval in Settings. `MI_DRUMS_HOME` remains an optional override.
+- Audio settings show CPU or GPU availability and the last device used by each stage. A CUDA system can still run hit detection on CPU.
+- **Settings > Storage locations** shows the loaded chart, backing file, preferences, kit mappings, history, audio cache and Pro runtime. Open folders or copy paths directly.
+- Practice now scores separate open hi-hat and pedal notes correctly. Kits with one hi-hat input keep grouped scoring.
+
+## 1.2.0-dev
+
+- Updated ZIP, URL and rustix dependencies. Restricted FFmpeg input protocols to local files.
 
 ### Library and editing
 

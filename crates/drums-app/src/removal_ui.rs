@@ -13,7 +13,7 @@ pub const LIMIT: &str = "Drum removal is approximate. You may still hear percuss
 pub fn chart_info(ui: &mut egui::Ui) {
     ui.collapsing("How accurate are the charts?", |ui| {
         if crate::stems::has_pro_runtime() {
-            ui.label("GPU Pro Pipeline active (Demucs + 6-stem DrumSep + ADTOF + Beat This)");
+            ui.label("Pro audio tools (Demucs + 6-stem DrumSep + ADTOF + Beat This)");
             ui.weak("Separates drumless backing and 6 kit stems (kick, snare, toms, hi-hat, ride, crash) with real hit velocities and a variable tempo map. Dense cymbals and ghost notes may still need quick ear checks.");
         } else {
             ui.label("Local ADTOF + Hybrid Demucs pipeline");
@@ -36,9 +36,7 @@ pub fn confirm(app: &mut DrumApp, ctx: &egui::Context) {
         ui.label(LIMIT);
         ui.add_space(6.);
         if pro {
-            ui.label(
-                "GPU separation runtime is ready. Saves both drumless backing and isolated drums.",
-            );
+            ui.label("Pro runtime detected. Saves both drumless backing and isolated drums.");
         } else if installed {
             ui.label("Demucs is installed. New mixes use additional disk space.");
         } else {

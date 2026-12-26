@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/drums-core", "crates/drums-app"]
 
 [workspace.package]
-version = "1.2.0-dev"
+version = "1.2.0-dev.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["DRUMS contributors"]

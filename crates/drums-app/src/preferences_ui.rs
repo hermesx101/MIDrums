@@ -315,17 +315,18 @@ fn show_audio_preferences(app: &mut DrumApp, ui: &mut egui::Ui) {
                 }
             });
         ui.weak(match app.quality {
-            Quality::Fast => "Fastest local drum hit detection (CPU/ONNX)",
+            Quality::Fast => "Fastest local drum hit detection (ONNX)",
             Quality::Balanced => "Improved local detection with adaptive thresholding",
             Quality::Enhanced => {
                 if crate::stems::has_pro_runtime() {
-                    "GPU drumless backing + 6-stem DrumSep + variable tempo map"
+                    "Drumless backing + 6-stem DrumSep + variable tempo map"
                 } else {
                     "Also checks isolated drums and creates a backing mix. Requires Demucs."
                 }
             }
         });
     });
+    crate::stems::runtime::show(ui);
     crate::removal_ui::chart_info(ui);
     if settings_changed {
         match app.save_practice_settings() {

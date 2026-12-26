@@ -1,6 +1,13 @@
-# MI Drums 1.2.0-dev
+# MI Drums 1.2.0-dev.2
 
 This preview brings audio import, editable drum charts and optional GPU processing to MI Drums. Existing MIDI practice works without the AI tools.
+
+## Changes since the first preview
+
+- MI Drums finds Pro in its local app folder. Older drive-root installations need one approval in Settings. `MI_DRUMS_HOME` remains an optional override.
+- Audio settings show CPU or GPU availability and the last device used by each stage. A CUDA system can still run hit detection on CPU.
+- **Settings > Storage locations** shows the loaded chart, backing file, preferences, kit mappings, history, audio cache and Pro runtime. Open folders or copy paths directly.
+- Practice now scores separate open hi-hat and pedal notes correctly. Kits with one hi-hat input keep grouped scoring.
 
 ## Library and editing
 
@@ -31,7 +38,7 @@ The Windows x64 download is about **4.2 MiB** (9 MiB unpacked executable). Stand
 
 These are measured disk sizes on one Windows installation. Modes share files, so avoid adding the rows together. Allow extra space for downloads, temporary files and saved audio. As a starting point, leave 2 GiB free for standard Enhanced or drum removal and 8 GiB for Pro. Longer recordings can need more.
 
-Standard Windows setup downloads Python and models on first use. Pro requires a separately prepared environment. CUDA acceleration needs a compatible NVIDIA GPU and driver. We tested an RTX 3050 Laptop GPU (4 GB VRAM), driver 621.01 and PyTorch and torchaudio 2.7.1+cu126 (CUDA 12.6). Minimum RAM and VRAM remain unverified. ADTOF ran on CPU. Set `MI_DRUMS_HOME` to an absolute, trusted Pro runtime folder before launching. See the [guide](https://github.com/hermesx101/MIDrums/blob/v1.2.0-dev/docs/GUIDE.md#optional-pro-runtime) for the GPU check.
+Standard Windows setup downloads Python and models on first use. Pro requires a separately prepared environment. CUDA acceleration needs a compatible NVIDIA GPU and driver. We tested an RTX 3050 Laptop GPU (4 GB VRAM), driver 621.01 and PyTorch and torchaudio 2.7.1+cu126 (CUDA 12.6). Minimum RAM and VRAM remain unverified. ADTOF ran on CPU. MI Drums detects `%LOCALAPPDATA%\MI-Drums\Pro` automatically. Check CPU and GPU use in Settings. See the [guide](https://github.com/hermesx101/MIDrums/blob/v1.2.0-dev.2/docs/GUIDE.md#optional-pro-runtime) for the GPU check.
 
 ## Import and runtime safeguards
 

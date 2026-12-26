@@ -24,21 +24,8 @@ fn home() -> PathBuf {
     cache_home()
 }
 
-// Only launch a runtime explicitly selected by the user. A fixed drive
-// letter can point to a different device after a reboot.
-pub(crate) fn pro_runtime_dir() -> Option<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("MI_DRUMS_HOME")?);
-    root.is_absolute().then_some(root)
-}
-
-pub fn pro_python() -> Option<PathBuf> {
-    let root = pro_runtime_dir()?;
-    #[cfg(windows)]
-    let py = root.join("venv").join("Scripts").join(setup::EXECUTABLE);
-    #[cfg(not(windows))]
-    let py = root.join("venv").join("bin").join("python");
-    py.is_file().then_some(py)
-}
+pub(crate) mod runtime;
+pub(crate) use runtime::{pro_python, pro_runtime_dir};
 
 pub fn has_pro_runtime() -> bool {
     pro_python().is_some()
@@ -147,7 +134,9 @@ fn run(
     std::thread::scope(|scope| {
         scope.spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let _ = tx.send(Event::Progress(line));
+                if !runtime::record_device(&line) {
+                    let _ = tx.send(Event::Progress(line));
+                }
             }
         });
         let output = child.wait_with_output().map_err(|e| e.to_string())?;
