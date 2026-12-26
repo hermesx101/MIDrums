@@ -380,13 +380,8 @@ fn track_dialog(app: &mut DrumApp, ctx: &egui::Context, actions: &mut LibraryCar
                     }
                     if ui.button("Show File Location").clicked() {
                         if let Some(parent) = std::path::Path::new(&entry.path).parent() {
-                            let program = match std::env::consts::OS {
-                                "windows" => "explorer",
-                                "macos" => "open",
-                                _ => "xdg-open",
-                            };
-                            match std::process::Command::new(program).arg(parent).spawn() {
-                                Ok(_) => close = true,
+                            match crate::storage_ui::open_folder(parent) {
+                                Ok(()) => close = true,
                                 Err(e) => dialog.error = Some(e.to_string()),
                             }
                         }

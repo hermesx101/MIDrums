@@ -550,3 +550,6 @@ fn finish_wizard(app: &mut DrumApp, device: &str) {
     app.mapping_draft = None;
     app.view = View::TrackLibrary;
 }
+
+#[cfg(test)]
+mod simulation;

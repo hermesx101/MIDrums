@@ -75,6 +75,11 @@ fn imported_lessons_distinguish_open_closed_and_foot_and_score_them() {
     );
     let mut legacy = config.clone();
     legacy.hi_hat_pedal = None;
+    // A separate foot switch still works when the sticks are grouped.
+    let grouped = file.expected_notes_for_track(0, Some(&legacy));
+    assert_eq!(grouped[1].drum_component, Some(DrumComponent::HiHat));
+    assert_eq!(grouped[2].drum_component, Some(DrumComponent::HiHatPedal));
+    legacy.remove(DrumComponent::HiHatPedal);
     assert!(file
         .expected_notes_for_track(0, Some(&legacy))
         .iter()

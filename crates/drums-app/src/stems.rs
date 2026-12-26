@@ -7,7 +7,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
 };
 
-fn cache_home() -> PathBuf {
+pub(crate) fn cache_home() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -26,7 +26,7 @@ fn home() -> PathBuf {
 
 // Only launch a runtime explicitly selected by the user. A fixed drive
 // letter can point to a different device after a reboot.
-fn pro_runtime_dir() -> Option<PathBuf> {
+pub(crate) fn pro_runtime_dir() -> Option<PathBuf> {
     let root = PathBuf::from(std::env::var_os("MI_DRUMS_HOME")?);
     root.is_absolute().then_some(root)
 }

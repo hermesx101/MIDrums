@@ -29,6 +29,7 @@ mod report_ui;
 mod reports;
 mod routine_ui;
 mod stems;
+mod storage_ui;
 mod track_library;
 mod track_sources;
 mod wizard_ui;
@@ -69,6 +70,7 @@ enum View {
     Progress,
     SheetMusic,
     Preferences,
+    Storage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -618,6 +620,10 @@ impl DrumApp {
     fn drain_events(&mut self) {
         let new_events = self.backend.poll_events();
         let observed_at_micros = self.clock.now_micros();
+        self.process_midi_events(new_events, observed_at_micros);
+    }
+
+    fn process_midi_events(&mut self, new_events: Vec<MidiEvent>, observed_at_micros: u64) {
         self.forward_events_to_setup_wizard(&new_events);
         for event in new_events {
             if let Some(config) = self.active_config.as_ref().or(self.mapping_draft.as_ref()) {
@@ -1310,6 +1316,10 @@ impl eframe::App for DrumApp {
                         self.navigate_away_from_practice(View::Preferences);
                         ui.close_menu();
                     }
+                    if ui.button("Storage locations").clicked() {
+                        self.navigate_away_from_practice(View::Storage);
+                        ui.close_menu();
+                    }
                     ui.separator();
                     ui.strong("Practice view");
                     let previous_view = self.practice_visual;
@@ -1519,7 +1529,11 @@ impl eframe::App for DrumApp {
                         .show(ui, |ui| {
                             if matches!(
                                 self.view,
-                                View::Monitor | View::Setup | View::Mapping | View::Preferences
+                                View::Monitor
+                                    | View::Setup
+                                    | View::Mapping
+                                    | View::Preferences
+                                    | View::Storage
                             ) && settings_back_button(self, ui)
                             {
                                 return;
@@ -1534,6 +1548,7 @@ impl eframe::App for DrumApp {
                                 }
 
                                 View::Preferences => preferences_ui::show(self, ui),
+                                View::Storage => storage_ui::show(self, ui),
                                 View::Practice | View::SheetMusic => unreachable!(),
                             }
                         });

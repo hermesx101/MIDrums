@@ -335,6 +335,8 @@ fn lesson_component(note: u8, mapping: Option<&DrumKitConfiguration>) -> Option<
     }
     // Hardware numbers are arbitrary. Only split GM roles learned on this kit.
     let split = match note {
+        44 => Some(DrumComponent::HiHatPedal),
+        46 => Some(DrumComponent::HiHatOpen),
         57 => Some(DrumComponent::Crash2),
         53 => Some(DrumComponent::RideBell),
         _ => None,

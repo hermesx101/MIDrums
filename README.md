@@ -38,6 +38,13 @@ Standard tools install on first use without a separate Python installation. Allo
 
 Audio processing stays local. Online search sends your query to the selected service. The optional [ADTOF transcription model](https://huggingface.co/thebluescreen/adtof-drums-onnx/blob/main/NOTICE.md) is for **noncommercial use only**.
 
+## Storage on Windows
+
+MIDI and backing files stay where you imported them. In the [development build](https://github.com/hermesx101/MIDrums/tree/preview/1.2.0), use **Track Library > Show File Location** for one track or **Settings > Storage locations** for all folders.
+
+- `%APPDATA%\drums` holds settings, kit mappings, history and the library index. Generated and edited charts go in `imports\charts` and extracted packs in `imports\packs`.
+- `%LOCALAPPDATA%\MI-Drums\demucs-v1` holds standard audio tools, models and mixes. Optional Pro uses `%MI_DRUMS_HOME%` with CUDA packages under `venv` when installed separately.
+
 ## Download and play
 
 1. Open [Releases](https://github.com/hermesx101/MIDrums/releases). Run the stable Windows executable or extract the preview ZIP and run `MI-Drums.exe`.
