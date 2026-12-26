@@ -5,6 +5,13 @@ use std::collections::BTreeMap;
 use crate::mapping::DrumComponent;
 use crate::practice::{PracticeResultKind, PracticeSession, TimingJudgment};
 
+pub(crate) fn mean_timing_ms(sum: f64, hits: usize) -> Option<f64> {
+    if hits == 0 {
+        return None;
+    }
+    Some(sum / hits as f64)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PerformanceConfig {
     pub on_time_dead_zone_ms: f64,
@@ -163,14 +170,14 @@ impl PracticePerformance {
             // duplicating the imported ExpectedNote. Reflect those repeated
             // finalized outcomes in session totals.
             stats.total_expected = stats.total_expected.max(stats.finalized);
-            stats.mean_absolute_error_ms = (stats.timed_hits > 0)
-                .then(|| stats.timing_absolute_sum_ms / stats.timed_hits as f64);
+            stats.mean_absolute_error_ms =
+                mean_timing_ms(stats.timing_absolute_sum_ms, stats.timed_hits);
         }
         // Every finalized expected target has exactly one primary outcome.
         // Extra/ignored actual inputs are deliberately outside this denominator.
         let finalized_expected = correct_hits + wrong_drums + missed;
-        let mean_absolute_error_ms = (timed_hits > 0).then(|| absolute_sum_ms / timed_hits as f64);
-        let mean_signed_error_ms = (timed_hits > 0).then(|| signed_sum_ms / timed_hits as f64);
+        let mean_absolute_error_ms = mean_timing_ms(absolute_sum_ms, timed_hits);
+        let mean_signed_error_ms = mean_timing_ms(signed_sum_ms, timed_hits);
         let tendency = match mean_signed_error_ms {
             Some(value) if value < -config.on_time_dead_zone_ms => {
                 TimingTendency::Early(value.abs())

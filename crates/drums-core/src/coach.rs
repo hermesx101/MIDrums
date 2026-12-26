@@ -20,7 +20,7 @@ impl Counts {
 
     pub fn mean(self) -> Option<f64> {
         let played = self.good + self.early + self.late;
-        (played > 0).then(|| self.offset_ms / played as f64)
+        crate::performance::mean_timing_ms(self.offset_ms, played)
     }
 
     pub fn merge(&mut self, other: Self) {
